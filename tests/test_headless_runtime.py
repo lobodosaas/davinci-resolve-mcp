@@ -539,3 +539,37 @@ class WindowsProcessReadersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LaunchEnvironmentTests(unittest.TestCase):
+    """A launched Resolve must not inherit this server's venv on PATH.
+
+    Measured on Studio 21.1.1.10 / Linux: with a 3.12 venv first on PATH,
+    Resolve crashed (SIGSEGV in fusionscript Py3ScriptState) one second after
+    its main loop started; with the venv removed it reached its script server.
+    """
+
+    def test_venv_bin_is_dropped_from_path(self):
+        env = {"PATH": "/srv/mcp/venv/bin:/usr/local/bin:/usr/bin", "HOME": "/home/u"}
+        out = rr.launch_environment(env, prefix="/srv/mcp/venv", base_prefix="/usr")
+        self.assertEqual(out["PATH"], "/usr/local/bin:/usr/bin")
+        self.assertEqual(out["HOME"], "/home/u")
+
+    def test_virtual_env_variable_alone_is_enough(self):
+        env = {"PATH": "/opt/venv/bin:/usr/bin", "VIRTUAL_ENV": "/opt/venv", "PYTHONHOME": "/opt/venv"}
+        out = rr.launch_environment(env, prefix="/usr", base_prefix="/usr")
+        self.assertEqual(out["PATH"], "/usr/bin")
+        self.assertNotIn("VIRTUAL_ENV", out)
+        self.assertNotIn("PYTHONHOME", out)
+
+    def test_outside_a_venv_nothing_changes(self):
+        env = {"PATH": "/usr/local/bin:/usr/bin", "PYTHONHOME": "/opt/py", "PYTHONPATH": "/x"}
+        out = rr.launch_environment(env, prefix="/usr", base_prefix="/usr")
+        self.assertEqual(out, env)
+
+    def test_other_variables_survive_and_input_is_not_mutated(self):
+        env = {"PATH": "/srv/mcp/venv/bin:/usr/bin", "PYTHONPATH": "/opt/resolve/Modules", "DISPLAY": ":0"}
+        out = rr.launch_environment(env, prefix="/srv/mcp/venv", base_prefix="/usr")
+        self.assertEqual(out["PYTHONPATH"], "/opt/resolve/Modules")
+        self.assertEqual(out["DISPLAY"], ":0")
+        self.assertEqual(env["PATH"], "/srv/mcp/venv/bin:/usr/bin")

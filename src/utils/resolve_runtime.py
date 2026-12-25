@@ -491,6 +491,56 @@ def launch_command(headless: bool) -> Optional[List[str]]:
     return None
 
 
+def launch_environment(
+    env: Optional[Dict[str, str]] = None,
+    prefix: Optional[str] = None,
+    base_prefix: Optional[str] = None,
+) -> Dict[str, str]:
+    """The environment a launched Resolve should inherit: this one, minus this
+    server's Python virtual environment.
+
+    Resolve looks `python3` up on PATH for its own script server. When this
+    server runs from a venv, the venv's `bin` comes first on PATH, so Resolve
+    finds the venv interpreter instead of the one it was built against.
+    Measured on Studio 21.1.1.10 / Linux (2026-12-25) with a 3.12 venv and a
+    3.14 system Python: Resolve died with SIGSEGV one second after "Launching
+    main loop", in fusionscript `Py3ScriptState::_GetGlobal` ->
+    `PyBytes_AsString` (ResolvePython/lib/libpython3.14.so). Three launches
+    with the venv on PATH crashed; the same launch command with it removed
+    reached "Started script server".
+
+    Only the venv's own directories are dropped from PATH, and only when this
+    process is in a venv. VIRTUAL_ENV and PYTHONHOME go with it, since they
+    point an interpreter at that same venv. Everything else is left alone.
+    """
+    import sys
+
+    source = dict(os.environ if env is None else env)
+    prefix = sys.prefix if prefix is None else prefix
+    base_prefix = getattr(sys, "base_prefix", prefix) if base_prefix is None else base_prefix
+    venvs = set()
+    if prefix != base_prefix:
+        venvs.add(prefix)
+    if source.get("VIRTUAL_ENV"):
+        venvs.add(source["VIRTUAL_ENV"])
+    if not venvs:
+        return source
+    drop = {
+        os.path.normcase(os.path.normpath(os.path.join(venv, sub)))
+        for venv in venvs
+        for sub in ("bin", "Scripts")
+    }
+    path = source.get("PATH")
+    if path:
+        source["PATH"] = os.pathsep.join(
+            entry for entry in path.split(os.pathsep)
+            if os.path.normcase(os.path.normpath(entry)) not in drop
+        )
+    source.pop("VIRTUAL_ENV", None)
+    source.pop("PYTHONHOME", None)
+    return source
+
+
 #: Where each platform keeps the user's `config.dat`. macOS verified on Studio
 #: 19.1.3 and 21.x, which share this one file when both are installed. Windows
 #: and Linux follow Blackmagic's documented layout and are unverified here; a
