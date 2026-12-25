@@ -491,13 +491,30 @@ def launch_command(headless: bool) -> Optional[List[str]]:
     return None
 
 
+#: Exactly what the NVIDIA `prime-run` wrapper exports.
+NVIDIA_OFFLOAD_ENV = {
+    "__NV_PRIME_RENDER_OFFLOAD": "1",
+    "__VK_LAYER_NV_optimus": "NVIDIA_only",
+    "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+}
+
+#: Present while the NVIDIA kernel driver is loaded.
+NVIDIA_DRIVER_MARKER = "/proc/driver/nvidia/version"
+
+
+def nvidia_driver_loaded() -> bool:
+    """Is the NVIDIA kernel driver loaded on this Linux machine?"""
+    return platform.system().lower() == "linux" and os.path.exists(NVIDIA_DRIVER_MARKER)
+
+
 def launch_environment(
     env: Optional[Dict[str, str]] = None,
     prefix: Optional[str] = None,
     base_prefix: Optional[str] = None,
+    nvidia: Optional[bool] = None,
 ) -> Dict[str, str]:
     """The environment a launched Resolve should inherit: this one, minus this
-    server's Python virtual environment.
+    server's Python virtual environment, plus NVIDIA render offload on Linux.
 
     Resolve looks `python3` up on PATH for its own script server. When this
     server runs from a venv, the venv's `bin` comes first on PATH, so Resolve
@@ -512,6 +529,17 @@ def launch_environment(
     Only the venv's own directories are dropped from PATH, and only when this
     process is in a venv. VIRTUAL_ENV and PYTHONHOME go with it, since they
     point an interpreter at that same venv. Everything else is left alone.
+
+    On Linux with the NVIDIA driver loaded, the `prime-run` variables are added
+    so Resolve's OpenGL context lands on the NVIDIA GPU. On a hybrid-graphics
+    laptop the display GPU is the integrated one, and a Resolve started without
+    them draws there while processing on CUDA. Measured on Studio 21.1.1.10
+    (AMD integrated + RTX 3050, 2026-12-25): the log read "Initialized OpenGL
+    4.6 on device 'AMD Radeon Graphics'" and "OpenGL context is not running on
+    the GPU marked as Main Display GPU", then every viewer frame failed with
+    "Failed to register OpenGL object for CUDA interop: cudaErrorUnknown" and
+    the viewer stayed black. A value already present in the environment wins,
+    so an explicit choice is never overridden. `nvidia=None` detects the driver.
     """
     import sys
 
@@ -523,21 +551,23 @@ def launch_environment(
         venvs.add(prefix)
     if source.get("VIRTUAL_ENV"):
         venvs.add(source["VIRTUAL_ENV"])
-    if not venvs:
-        return source
-    drop = {
-        os.path.normcase(os.path.normpath(os.path.join(venv, sub)))
-        for venv in venvs
-        for sub in ("bin", "Scripts")
-    }
-    path = source.get("PATH")
-    if path:
-        source["PATH"] = os.pathsep.join(
-            entry for entry in path.split(os.pathsep)
-            if os.path.normcase(os.path.normpath(entry)) not in drop
-        )
-    source.pop("VIRTUAL_ENV", None)
-    source.pop("PYTHONHOME", None)
+    if venvs:
+        drop = {
+            os.path.normcase(os.path.normpath(os.path.join(venv, sub)))
+            for venv in venvs
+            for sub in ("bin", "Scripts")
+        }
+        path = source.get("PATH")
+        if path:
+            source["PATH"] = os.pathsep.join(
+                entry for entry in path.split(os.pathsep)
+                if os.path.normcase(os.path.normpath(entry)) not in drop
+            )
+        source.pop("VIRTUAL_ENV", None)
+        source.pop("PYTHONHOME", None)
+    if nvidia_driver_loaded() if nvidia is None else nvidia:
+        for key, value in NVIDIA_OFFLOAD_ENV.items():
+            source.setdefault(key, value)
     return source
 
 

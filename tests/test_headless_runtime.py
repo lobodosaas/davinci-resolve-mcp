@@ -549,6 +549,12 @@ class LaunchEnvironmentTests(unittest.TestCase):
     its main loop started; with the venv removed it reached its script server.
     """
 
+    def setUp(self):
+        # These tests are about the venv only; keep the host's GPU out of them.
+        patcher = mock.patch.object(rr, "nvidia_driver_loaded", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_venv_bin_is_dropped_from_path(self):
         env = {"PATH": "/srv/mcp/venv/bin:/usr/local/bin:/usr/bin", "HOME": "/home/u"}
         out = rr.launch_environment(env, prefix="/srv/mcp/venv", base_prefix="/usr")
@@ -573,3 +579,56 @@ class LaunchEnvironmentTests(unittest.TestCase):
         self.assertEqual(out["PYTHONPATH"], "/opt/resolve/Modules")
         self.assertEqual(out["DISPLAY"], ":0")
         self.assertEqual(env["PATH"], "/srv/mcp/venv/bin:/usr/bin")
+
+
+class LaunchEnvironmentNvidiaOffloadTests(unittest.TestCase):
+    """On a hybrid-graphics Linux machine a launched Resolve must draw on NVIDIA.
+
+    Measured on Studio 21.1.1.10 / Linux (AMD integrated + RTX 3050): launched
+    without the offload variables, Resolve created its OpenGL context on the AMD
+    GPU while processing on CUDA, every viewer frame failed with "Failed to
+    register OpenGL object for CUDA interop" and the viewer stayed black.
+    """
+
+    OFFLOAD = {
+        "__NV_PRIME_RENDER_OFFLOAD": "1",
+        "__VK_LAYER_NV_optimus": "NVIDIA_only",
+        "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+    }
+
+    def test_offload_variables_are_added_when_the_nvidia_driver_is_loaded(self):
+        env = {"PATH": "/usr/bin", "DISPLAY": ":0"}
+        out = rr.launch_environment(env, prefix="/usr", base_prefix="/usr", nvidia=True)
+        for key, value in self.OFFLOAD.items():
+            self.assertEqual(out[key], value)
+        self.assertEqual(out["PATH"], "/usr/bin")
+        self.assertNotIn("__NV_PRIME_RENDER_OFFLOAD", env)
+
+    def test_nothing_is_added_without_the_nvidia_driver(self):
+        env = {"PATH": "/usr/bin"}
+        out = rr.launch_environment(env, prefix="/usr", base_prefix="/usr", nvidia=False)
+        self.assertEqual(out, env)
+
+    def test_values_the_user_already_set_are_kept(self):
+        env = {"PATH": "/usr/bin", "__GLX_VENDOR_LIBRARY_NAME": "mesa"}
+        out = rr.launch_environment(env, prefix="/usr", base_prefix="/usr", nvidia=True)
+        self.assertEqual(out["__GLX_VENDOR_LIBRARY_NAME"], "mesa")
+        self.assertEqual(out["__NV_PRIME_RENDER_OFFLOAD"], "1")
+
+    def test_offload_and_venv_cleanup_combine(self):
+        env = {"PATH": "/srv/mcp/venv/bin:/usr/bin"}
+        out = rr.launch_environment(env, prefix="/srv/mcp/venv", base_prefix="/usr", nvidia=True)
+        self.assertEqual(out["PATH"], "/usr/bin")
+        self.assertEqual(out["__NV_PRIME_RENDER_OFFLOAD"], "1")
+
+    def test_detection_reads_the_driver_marker_only_on_linux(self):
+        with mock.patch.object(rr.platform, "system", return_value="Linux"), \
+                mock.patch.object(rr.os.path, "exists", return_value=True) as exists:
+            self.assertTrue(rr.nvidia_driver_loaded())
+        exists.assert_called_once_with("/proc/driver/nvidia/version")
+        with mock.patch.object(rr.platform, "system", return_value="Linux"), \
+                mock.patch.object(rr.os.path, "exists", return_value=False):
+            self.assertFalse(rr.nvidia_driver_loaded())
+        with mock.patch.object(rr.platform, "system", return_value="Darwin"), \
+                mock.patch.object(rr.os.path, "exists", return_value=True):
+            self.assertFalse(rr.nvidia_driver_loaded())

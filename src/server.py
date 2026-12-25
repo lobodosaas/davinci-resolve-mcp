@@ -1032,7 +1032,8 @@ def _launch_resolve(headless: Optional[bool] = None):
         logger.error("DaVinci Resolve not found on this platform's known install paths")
         return False
     # Not this process's environment as-is: the server's venv on PATH makes
-    # Resolve load the wrong Python and crash at startup (see launch_environment).
+    # Resolve load the wrong Python and crash at startup, and on hybrid-graphics
+    # Linux it must be told to draw on the NVIDIA GPU (see launch_environment).
     subprocess.Popen(command, stdin=subprocess.DEVNULL, env=_resolve_runtime.launch_environment())
     logger.info(
         "Launched DaVinci Resolve (%s), waiting for it to respond...",
