@@ -33,6 +33,27 @@ const inputs = z.object({
   shadowSoftnessY: z.number().min(0).max(20).optional(),
   horizontalAlign: z.number().int().min(0).max(8).optional(),
   verticalAlign: z.number().int().min(0).max(8).optional(),
+  // Word Highlight spoken-word fill and the box behind the spoken word. Ranges
+  // follow the sliders in Word Highlight.setting (offset +-0.05, width/height
+  // +-0.5, round 0-1, softness 0-20). Glow and Blend declare only MinAllowed 0
+  // there, with no scale, so they are capped at 1 here.
+  highlightFill: z.union([z.literal(0), z.literal(1)]).optional(),
+  highlightSoftness: z.number().min(0).max(20).optional(),
+  highlightGlow: z.number().min(0).max(1).optional(),
+  highlightBlend: z.number().min(0).max(1).optional(),
+  backgroundEnabled: z.union([z.literal(0), z.literal(1)]).optional(),
+  backgroundRed: rgb.optional(), backgroundGreen: rgb.optional(), backgroundBlue: rgb.optional(),
+  backgroundOffsetX: z.number().min(-0.05).max(0.05).optional(),
+  backgroundOffsetY: z.number().min(-0.05).max(0.05).optional(),
+  backgroundWidth: z.number().min(-0.5).max(0.5).optional(),
+  backgroundHeight: z.number().min(-0.5).max(0.5).optional(),
+  backgroundRound: z.number().min(0).max(1).optional(),
+  backgroundSoftness: z.number().min(0).max(20).optional(),
+  backgroundGlow: z.number().min(0).max(1).optional(),
+  backgroundBlend: z.number().min(0).max(1).optional(),
+  // 'Words per line': integer, MinAllowed 1, slider 1-10, template default 20.
+  wordsPerLine: z.number().int().min(1).max(20).optional(),
+  writeOn: z.union([z.literal(0), z.literal(1)]).optional(),
 }).strict();
 export const subtitleSchemas = {
   list_subtitle_presets: z.object({ ...target, timeline: z.string().optional() }).strict(),

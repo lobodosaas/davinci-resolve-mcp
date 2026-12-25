@@ -20,6 +20,19 @@ const INPUTS = {
   shadowOffset: 'Offset8',
   shadowSoftness: 'Softness8', shadowSoftnessX: 'SoftnessX8', shadowSoftnessY: 'SoftnessY8',
   horizontalAlign: 'HorizontalJustificationNew', verticalAlign: 'VerticalJustificationNew',
+  // Spoken-word highlight fill and the box behind the spoken word. These are
+  // the macro's own user controls on the Template tool (Word Highlight.setting
+  // UserControls: HFill, HSoftness, HGlow, HBlend, HBack*), written the same
+  // way as HOutline.
+  highlightFill: 'HFill', highlightSoftness: 'HSoftness', highlightGlow: 'HGlow', highlightBlend: 'HBlend',
+  backgroundEnabled: 'HBack',
+  backgroundRed: 'HBackR', backgroundGreen: 'HBackG', backgroundBlue: 'HBackB',
+  backgroundOffsetX: 'HBackOffsetX', backgroundOffsetY: 'HBackOffsetY',
+  backgroundWidth: 'HBackWidth', backgroundHeight: 'HBackHeight',
+  backgroundRound: 'HBackRound', backgroundSoftness: 'HBackSoftness',
+  backgroundGlow: 'HBackGlow', backgroundBlend: 'HBackBlend',
+  // Layout controls of the same macro: 'Words per line' and 'Write On Words'.
+  wordsPerLine: 'Words', writeOn: 'WriteOn',
 };
 const COMMON_INPUTS = Object.fromEntries(Object.entries(INPUTS).filter(([key]) =>
   ['font', 'fontStyle', 'size', 'position', 'textRed', 'textGreen', 'textBlue', 'textAlpha', 'textFillMode'].includes(key)));

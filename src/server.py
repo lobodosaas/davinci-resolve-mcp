@@ -29857,7 +29857,12 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         also supports mapped highlight/outline colours and thickness, its drop
         shadow (shadowEnabled, shadowRed/Green/Blue, shadowOffset, shadowSoftness
         and the X/Y pair) and horizontalAlign/verticalAlign justification
-        integers (the centred reference stores 3). Per-word scale and cue
+        integers (the centred reference stores 3), the box behind the spoken
+        word (backgroundEnabled, backgroundRed/Green/Blue, backgroundOffsetX/Y,
+        backgroundWidth/Height, backgroundRound, backgroundSoftness,
+        backgroundGlow, backgroundBlend), the spoken-word fill (highlightFill,
+        highlightSoftness, highlightGlow, highlightBlend), wordsPerLine and
+        writeOn. Per-word scale and cue
         in/out transitions are not literal inputs and are refused. Native
         export -> codec -> native import as a selected revision; original retained.
         Word Highlight and Lollipop have bundled references; other installed

@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const { field, decodeCaption, encodeCaption, checkCaptions } = require('../vendor/drp-format/subtitle-captions.js');
 const { wrapEffectFilters, unwrapEffectFilters } = require('../vendor/drp-format/subtitle-style.js');
 const { decodePreset, setPresetInputs, TEMPLATE } = require('../vendor/drp-format/subtitle-preset.js');
+import { subtitleSchemas } from '../server/subtitle-db.mjs';
 const { encodeKeyedDict } = require('../vendor/drp-format/keyed-dict.js');
 
 function compBlob({ trailingSeparator = true, gradient = false } = {}) {
@@ -111,6 +112,27 @@ test('Word Highlight shadow and alignment round-trip; scale and other templates 
   const lollipop = fs.readFileSync(new URL('../assets/lollipop-track.xml', import.meta.url), 'utf8');
   const other = Buffer.from(lollipop.match(/<CompositionBA>([^<]+)<\/CompositionBA>/)[1], 'hex');
   assert.throws(() => setPresetInputs(other, { shadowEnabled: 0 }), /unknown or unsupported/);
+});
+
+test('preset codec writes the spoken-word background and highlight fill controls', () => {
+  const xml = fs.readFileSync(new URL('../assets/word-highlight-track.xml', import.meta.url), 'utf8');
+  const blob = Buffer.from(xml.match(/<CompositionBA>([^<]+)<\/CompositionBA>/)[1], 'hex');
+  const before = decodePreset(blob);
+  for (const key of ['backgroundEnabled', 'backgroundRound', 'highlightFill', 'highlightGlow']) {
+    assert.ok(before.editableInputs.includes(key), key);
+  }
+  const inputs = { backgroundEnabled: 1, backgroundRed: 1, backgroundGreen: 0.42, backgroundBlue: 0.1,
+    backgroundWidth: 0.1, backgroundHeight: -0.05, backgroundRound: 0.3, backgroundSoftness: 2,
+    backgroundOffsetY: 0.01, highlightFill: 1, highlightGlow: 0.5, wordsPerLine: 3, writeOn: 1 };
+  const patched = setPresetInputs(blob, inputs);
+  const read = decodePreset(patched);
+  for (const [key, value] of Object.entries(inputs)) assert.deepEqual(read.inputs[key], value);
+  // Untouched controls keep their values.
+  assert.equal(read.inputs.shadowEnabled, before.inputs.shadowEnabled);
+  assert.equal(read.inputs.font, before.inputs.font);
+  assert.throws(() => subtitleSchemas.set_subtitle_preset.parse({ timeline: 't', inputs: { backgroundRound: 2 } }));
+  assert.throws(() => subtitleSchemas.set_subtitle_preset.parse({ timeline: 't', inputs: { backgroundEnabled: 2 } }));
+  assert.throws(() => subtitleSchemas.set_subtitle_preset.parse({ timeline: 't', inputs: { wordsPerLine: 0 } }));
 });
 
 test('preset codec updates scoped controls, preserves other tools and all framing', () => {
