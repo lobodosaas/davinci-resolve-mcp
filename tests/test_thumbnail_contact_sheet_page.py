@@ -3,6 +3,9 @@
 GetCurrentClipThumbnailImage silently returns None on every page except Color,
 so without the switch the tool reported "No thumbnail available at frame" for
 every frame while on the Edit page.
+
+This is the route taken without ffmpeg. With ffmpeg the sheet exports each frame
+and switches no page: tests/test_contact_sheet_frame_exact.py.
 """
 import tempfile
 import unittest
@@ -42,6 +45,7 @@ def _run(resolve):
          mock.patch.object(s, "resolve_media_analysis_output_root", return_value=root), \
          mock.patch.object(s, "_timeline_frame_id_to_timecode", return_value=("01:00:00:05", None)), \
          mock.patch.object(s, "_marker_display_frame", side_effect=lambda tl, f: f), \
+         mock.patch.object(s, "_contact_sheet_frame_exact", return_value=False), \
          mock.patch.object(s, "_thumbnail_raw_rgb", return_value=(2, 2, b"\x00" * 12)), \
          mock.patch.object(s, "_contact_sheet_png_bytes", return_value=(10, 10, b"png")):
         return s._timeline_thumbnail_contact_sheet(proj, tl, {"frames": [100]})

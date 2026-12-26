@@ -1804,15 +1804,22 @@ Key actions:
   that returns True and drops the colour both fail the op instead of passing
 - `apply_look_to_items(target_ids, cdl?|copy_from_item_id?, dry_run?)` — apply a
   normalized CDL and/or copy a source grade to multiple video items
-- `thumbnail_contact_sheet` / `marker_thumbnail_review` — sample Resolve
-  thumbnails under the project analysis root. These are CLIP thumbnails, so the
-  sheet is effectively one image per clip, not per sampled frame — a shot
-  inventory rather than frame evidence. Resolve only serves them on the Color
-  page and only while it is frontmost; the tool switches page automatically and
-  restores the previous one. Expect a page flash in the GUI,
-  and note that landing on Color can kick off cache/render work for the current
-  clip — on a large timeline the switch is not free.
-  NOT WYSIWYG for Fusion: thumbnails do not reflect Fusion composition output
+- `thumbnail_contact_sheet` / `marker_thumbnail_review` — write a labelled
+  sheet of timeline frames under the project analysis root. The result says
+  which of two routes it took in `frame_exact`.
+  `frame_exact: true` (ffmpeg on PATH): each sample is the viewer's frame
+  exported at that playhead position, the same route as `timeline_frame
+  capture`. No page switch; the playhead is put back. The subtitle track is not
+  included. Measured on Studio 21.1.1.10: five frames of one clip, five
+  different images, 4.8 s.
+  `frame_exact: false` (no ffmpeg, with a `warnings` entry): each sample is its
+  CLIP's thumbnail, so the sheet is effectively one image per clip, not per
+  sampled frame — a shot inventory rather than frame evidence. Resolve only
+  serves these on the Color page and only while it is frontmost; the tool
+  switches page automatically and restores the previous one. Expect a page
+  flash in the GUI, and note that landing on Color can kick off cache/render
+  work for the current clip — on a large timeline the switch is not free.
+  NOT WYSIWYG for Fusion on that fallback: thumbnails do not reflect Fusion composition output
   (a warp demo read as identical before/after from a contact sheet,
   2026-08-19). Prove Fusion/grade claims with `gallery_stills grab_and_export`
   or an extracted RENDERED frame, never a thumbnail
@@ -2714,7 +2721,8 @@ file.
 
 WYSIWYG hierarchy (live-verified 2026-08-20): a `grab_and_export` gallery still
 faithfully reflects edit sizing (Inspector transforms) and grades; media-pool
-thumbnails and `thumbnail_contact_sheet` output do NOT reflect Fusion
+thumbnails and `thumbnail_contact_sheet` output on its clip-thumbnail fallback
+(`frame_exact: false`) do NOT reflect Fusion
 composition output. Also note that whether an API-created Fusion comp is
 honoured at render is Resolve-version-dependent: a wired comp rendered on
 Studio 19.1.3.7, but on Studio 21.0.4 the same Blur configuration and a
@@ -2750,8 +2758,10 @@ image content; equivalent to `timeline_frame(action="capture", params={"quality"
 "thumbnail"})`. Kept for existing callers.
 
 **`timeline(action="thumbnail_contact_sheet")`** — A labeled PNG sheet written to
-the analysis root. Because it samples the same API, it is effectively one image
-per clip; treat it as a shot inventory, not as frame evidence.
+the analysis root. With ffmpeg on PATH each sample is the exported viewer frame
+at its own position (`frame_exact: true`). Without ffmpeg it samples the clip
+thumbnail API above, so it is effectively one image per clip (`frame_exact:
+false`); treat that one as a shot inventory, not as frame evidence.
 
 **`gallery_stills(action="grab_and_export", params={...})`** — Grabs a still from
 the current frame on the Color page and returns the image encoded as base64 in the
