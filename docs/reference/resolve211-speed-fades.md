@@ -35,6 +35,25 @@ the untreated frame exactly. This verifies these sampled video results, not an
 entire rendered movie, audio pitch/volume, retimed keyframes, ripple edits or
 other clip types. The native setters restore their original values after testing.
 
+## Measured on Studio 21.1.1.10 (Linux): ripple, linked audio, captions, level
+
+On a copy of a real 59.94 fps timeline (one DJI clip cut in two, linked audio,
+eight captions):
+
+- `SetSpeed({"Percentage": 150, "RippleTimeline": true})` on the second video
+  item returned true. The item went from 410 to 273 frames over the same source
+  span (141-550) and the timeline end moved from 216513 to 216376.
+- The linked audio item read 150% and the same 273 frames with no call of its
+  own.
+- Subtitle items are not retimed. They kept their frames; the caption crossing
+  the new end was trimmed to it and the two after it were removed (8 to 6). Set
+  speed before captioning, or caption again after.
+- Clip level: `AudioVolume` -12 dB on both audio items (`set_timeline_item_audio`,
+  read back -12.0). The rendered audio measured with ffmpeg `volumedetect` went
+  from mean -15.9 dB / max -2.5 dB to mean -27.9 dB / max -14.5 dB: 12 dB down.
+- `dir(Timeline)` lists no track level or fader method on this build. To lower a
+  whole track, write `AudioVolume` on each of its clips.
+
 `tests/live_resolve211_speed_fades.py OUTPUT_DIR` enforces the named scratch
 fixture before writes and exports the comparison frames. It requires a 24 fps,
 zero-start timeline with one six-second synthetic test-pattern.mov video clip.
