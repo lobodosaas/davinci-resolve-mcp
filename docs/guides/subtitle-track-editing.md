@@ -91,6 +91,41 @@ on Studio 21.1.0.17/Windows without quitting Resolve. Changing sequence IDs in
 only the sequence XML loses subtitle tracks; cross-entry references must remain
 intact. Resolve remaps timeline IDs itself on import.
 
+### One or two words at a time
+
+Short-form captions show one or two words per caption. Resolve's auto captions
+come in longer lines, so run `pace_captions_live` after `create_subtitles`:
+
+```json
+{
+  "action":"pace_captions_live",
+  "params":{"track":1, "max_words":2, "min_seconds":0.17,
+            "fixes":{"Jundiran":"Jund Run"}}
+}
+```
+
+It reads the track, splits every caption and writes the result through
+`write_captions_live`, so the revision, archive and verification are the same.
+
+- Each word becomes its own caption. A caption that would last under
+  `min_seconds` joins a neighbour instead, up to `max_words` words.
+- The original caption's start and end are kept; the pieces fill that span.
+- Word times inside a caption are **estimated** by sharing its frames by letter
+  count. Resolve's own auto-caption word times are not used. Measured on a
+  59.94 fps timeline: 60 captions of one to three words became 62 of one or two.
+- `fixes` replaces text inside each caption before splitting, for names the
+  transcription gets wrong.
+- `pacing` in the result reports `captions_before`, `captions_after`,
+  `short_captions` (below `min_seconds` after grouping) and `skipped` (no words,
+  or fewer frames than words). `dry_run:true` returns the plan and writes nothing.
+- A track that already fits returns `changed:false` and creates no revision.
+
+Style is separate: `set_subtitle_preset` stays on the track across caption
+writes. Settings measured against a current MrBeast Short on a 1080x1920 frame
+(lowercase-letter height 2.2% of frame height, centre 46% from the top): Word
+Highlight, `fontStyle:"Bold"`, `size:0.13`, `position:[0.5,0.54]`,
+`thickness:0.05`. Colours are free.
+
 The advanced server's `project_db` tool edits saved local SQLite projects.
 The live server can generate subtitles with `timeline_ai.create_subtitles`,
 enumerate their items, read names/bounds and delete items. It cannot edit caption

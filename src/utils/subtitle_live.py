@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from src.utils.caption_pacing import pace_captions
 from src.utils.resolve_writes import set_current_timeline, describe_switch_failure
 from src.utils.title_library import find_subtitle_preset
 
@@ -324,3 +325,33 @@ def write_captions_live(resolve, project, timeline, params, safe_dir):
                        "verified_components": ["track_counts", "item_names", "item_bounds", "media_ids",
                                                "caption_text", "caption_bounds", "word_timing"],
                        "unverified_components": ["markers", "grades", "fusion_compositions", "audio_content"]})
+
+
+def pace_captions_live(resolve, project, timeline, params, safe_dir):
+    """Split a subtitle track into captions of one or two words, as one verified revision.
+
+    Reads the track, plans with ``caption_pacing.pace_captions`` and hands the
+    delete/add lists to ``write_captions_live``. Word times are estimated from
+    letter count inside each original caption; caption bounds are kept.
+    """
+    read = list_captions_live(resolve, timeline, params, safe_dir)
+    if not read.get("success"):
+        return read
+    try:
+        plan = pace_captions(read.get("captions", []), fps=read["fps"],
+                             max_words=params.get("max_words", params.get("maxWords", 2)),
+                             min_seconds=params.get("min_seconds", params.get("minSeconds", 0.17)),
+                             fixes=params.get("fixes"))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"success": False, "error": str(exc)}
+    before = len(read.get("captions", []))
+    pacing = {"captions_before": before,
+              "captions_after": before - len(plan["delete"]) + len(plan["captions"]),
+              "max_words": plan["max_words"], "min_frames": plan["min_frames"],
+              "short_captions": plan["short_captions"], "skipped": plan["skipped"]}
+    if not plan["delete"]:
+        return {"success": True, "changed": False, "timeline": read.get("timeline"), "pacing": pacing}
+    written = write_captions_live(resolve, project, timeline,
+                                  {**params, "delete": plan["delete"], "add": plan["captions"], "replace": []},
+                                  safe_dir)
+    return {**written, "pacing": pacing}

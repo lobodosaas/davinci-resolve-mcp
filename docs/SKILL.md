@@ -468,6 +468,14 @@ Operating rules an agent must know:
   next edit. Resolve's re-export must keep the text, bounds and word frames,
   or the original stays selected. Adding to an empty track needs an existing
   caption as a template; per-caption Fusion compositions are refused.
+- **One or two words at a time**: `timeline_ai.pace_captions_live(max_words?=2,
+  min_seconds?=0.17, fixes?)` splits every caption on the track in one call.
+  Each word gets its own caption unless that caption would last under
+  `min_seconds`; then it joins a neighbour. Caption bounds are kept. Word times
+  inside a caption are estimated from letter count, not taken from Resolve.
+  `fixes` is a `{wrong: right}` map applied to caption text first. `dry_run`
+  returns the plan without writing. It writes through `write_captions_live`, so
+  the result is a new selected revision with the same verification.
 - **Offline subtitle DB edits**: `project_db` `list_captions` / `write_captions` /
   `check_captions` cover text, bounds, explicit per-word timing, add and delete.
   `list_subtitle_presets` / `copy_subtitle_preset` / `set_subtitle_preset` handle
@@ -1975,6 +1983,7 @@ against it, and image content fails that validation.
 Key actions: `create_subtitles(settings?)` (human-readable settings resolved to
 `SUBTITLE_*`/`AUTO_CAPTION_*` enums + read-back verified — see
 `subtitle_generation_probe`), `list_captions_live`, `write_captions_live`,
+`pace_captions_live`,
 `detect_scene_cuts`,
 `grab_still`, `grab_all_stills(source?)`, `analyze_dolby_vision`
 
