@@ -6937,7 +6937,39 @@ def _split_property_warnings(pieces: Dict[str, List[Any]], originals: Dict[str, 
     return warnings
 
 
-def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None) -> Dict[str, Any]:
+def _timeline_razor_at(proj, tl, frame: int, *, resolve=None) -> List[Dict[str, Any]]:
+    """Razor every video/audio clip that crosses `frame`, for a caller that has
+    already confirmed the edit. One step per cut tried: {timeline_item_id, frame,
+    success, error?}. A clip whose cut failed is not tried again; a clip with no
+    Media Pool media (title, generator) is left alone, since it cannot be re-appended.
+    """
+    steps: List[Dict[str, Any]] = []
+    failed = set()
+    while True:
+        crossing = None
+        for track_type in ("video", "audio"):
+            for track_index in range(1, _timeline_track_count(tl, track_type) + 1):
+                for item in (tl.GetItemListInTrack(track_type, track_index) or []):
+                    start, end = _frame_int(item.GetStart()), _frame_int(item.GetEnd())
+                    if start is None or end is None or not start < frame < end:
+                        continue
+                    if _safe_timeline_item_id(item) in failed or _timeline_item_media_pool_item(item) is None:
+                        continue
+                    crossing = crossing or item
+        if crossing is None:
+            return steps
+        item_id = _safe_timeline_item_id(crossing)
+        out = _timeline_split_item_impl(proj, tl, {"timeline_item_id": item_id, "frame": frame},
+                                        resolve=resolve, confirmed=True)
+        ok = isinstance(out, dict) and bool(out.get("success"))
+        step = {"timeline_item_id": item_id, "frame": frame, "success": ok}
+        if not ok:
+            failed.add(item_id)
+            step["error"] = out.get("error") if isinstance(out, dict) else str(out)
+        steps.append(step)
+
+
+def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None, confirmed: bool = False) -> Dict[str, Any]:
     """Razor: cut a timeline item (and its linked audio) in two at a record frame.
 
     Resolve's scripting API has no split/razor. This rebuilds each item spanning the
@@ -7049,17 +7081,18 @@ def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None) -> D
     refused = _playback_refusal(p, "split_item", tl=tl)
     if refused:
         return refused
-    if "confirm_token" not in p and "confirmToken" not in p and _confirm_token_required():
-        return _issue_confirm_token(
-            action="timeline.split_item", params=p,
-            preview={"operation": "timeline.split_item",
-                     "warning": "Deletes the item (and linked audio) and re-appends it as two pieces; "
-                                "grade, sizing, constant speed, Fusion comps and the linked audio "
-                                "level and pan are carried, speed ramps and keyframes are not.",
-                     **plan})
-    blocked = _consume_confirm_token(action="timeline.split_item", params=p)
-    if blocked:
-        return blocked
+    if not confirmed:  # confirmed: the caller's own edit was confirmed and includes this cut
+        if "confirm_token" not in p and "confirmToken" not in p and _confirm_token_required():
+            return _issue_confirm_token(
+                action="timeline.split_item", params=p,
+                preview={"operation": "timeline.split_item",
+                         "warning": "Deletes the item (and linked audio) and re-appends it as two pieces; "
+                                    "grade, sizing, constant speed, Fusion comps and the linked audio "
+                                    "level and pan are carried, speed ramps and keyframes are not.",
+                         **plan})
+        blocked = _consume_confirm_token(action="timeline.split_item", params=p)
+        if blocked:
+            return blocked
 
     mp = proj.GetMediaPool()
     if not mp:
@@ -28874,14 +28907,26 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         from clip-level transcription (produced by transcribe_audio on a
         folder/clip, read via media_pool_item get_transcription), which does not
         drive timeline cuts.
-      propose_cuts(cues?, long_pause_frames?) -> {cuts, cut_count, basis_cue_count, pass, note}
+      propose_cuts(cues?, long_pause_frames?=48 | long_pause_seconds?, pad_frames? | pad_seconds?, language?="en", ripple?) -> {cuts, cut_count, basis_cue_count, long_pause_frames, pad_frames, pass, note}
         DRY-RUN. Mechanically detect candidate cuts (filler words, long pauses,
         repeated lines) from the subtitle transcript. Proposes only; applies nothing.
+        language picks the filler words: "en" or "pt" ("um" is an English filler and a
+        Portuguese word). long_pause_seconds sets the pause in seconds at the timeline's
+        rate. Read from the timeline (no cues passed), silence before the first line and
+        after the last one is proposed too. pad keeps that much of a pause on each
+        side that touches speech (a caption edge is where the word was heard, not where
+        its sound starts). ripple=true marks every cut ripple_delete (applying closes
+        the gap); the default lift leaves the gap open.
       apply_cuts(cuts, dry_run?, confirm_token?, allow_partial_item_delete?) -> {applied, total, skipped, results}
         skipped lists cuts that were not applicable, each with a reason.
-        Apply a CutList (from propose_cuts) as lift/ripple deletes. DRY-RUN by
-        default; applying is DESTRUCTIVE — confirm-token gated and a timeline
-        version is archived first. Cuts apply latest-first.
+        Apply a CutList (from propose_cuts): each span is removed, lift or ripple.
+        A clip that crosses a span edge is razored there first (split_item, grade and
+        sizing carried), so only the span goes; a clip that cannot be razored fails
+        that cut and nothing is deleted for it. Titles and generators have no media to
+        re-append and are not razored: allow_partial_item_delete (default true) still
+        decides whether one overlapping the span is deleted whole. Subtitles follow a
+        ripple. DRY-RUN by default; applying is DESTRUCTIVE — confirm-token gated and
+        a timeline version is archived first. Cuts apply latest-first.
       get_mark_in_out() -> {mark}
       set_mark_in_out(mark_in, mark_out, type?) -> {success}
       clear_mark_in_out(type?) -> {success}
@@ -29413,9 +29458,29 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         # Dry-run only: detect mechanical cuts (fillers, long pauses, repeats)
         # from the timeline's subtitle transcript. Proposes; never edits.
         cues = p.get("cues")
+        span = None
         if cues is None:
             cues = _timeline_transcript(tl, with_timecodes=True)["cues"]
-        return _build_cut_list(cues, long_pause_frames=int(p.get("long_pause_frames", 48)))
+            # Head and tail silence need the timeline's own ends.
+            ends = _frame_int(tl.GetStartFrame()), _frame_int(tl.GetEndFrame())
+            span = ends if None not in ends else None
+        pause, pad = int(p.get("long_pause_frames", 48)), int(p.get("pad_frames", 0))
+        if p.get("long_pause_seconds") is not None or p.get("pad_seconds") is not None:
+            fps, fps_err = _timeline_fps(tl)
+            if fps_err:
+                return fps_err
+            try:
+                if p.get("long_pause_seconds") is not None:
+                    pause = round(float(p["long_pause_seconds"]) * fps)
+                if p.get("pad_seconds") is not None:
+                    pad = round(float(p["pad_seconds"]) * fps)
+            except (TypeError, ValueError):
+                return _err("long_pause_seconds and pad_seconds must be numbers")
+        try:
+            return _build_cut_list(cues, long_pause_frames=pause, language=str(p.get("language", "en")),
+                                   span=span, ripple=_coerce_bool(p.get("ripple")), pad_frames=pad)
+        except ValueError as exc:
+            return _err(str(exc))
     elif action == "apply_cuts":
         # Apply a CutList (from propose_cuts) to the timeline. DRY-RUN by default;
         # applying is destructive (confirm-token gated, a version is archived
@@ -29449,9 +29514,10 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
                 action="timeline.apply_cuts", params=p,
                 preview={
                     "operation": "timeline.apply_cuts",
-                    "warning": "Applies lift/ripple deletes to the timeline; ripple closes "
-                               "gaps and cannot be selectively undone. A timeline version is "
-                               "archived first.",
+                    "warning": "Removes each span from the timeline: a clip that crosses a span "
+                               "edge is razored there first (split_item), then what lies inside "
+                               "the span is deleted. Ripple closes gaps and cannot be selectively "
+                               "undone. A timeline version is archived first.",
                     "would_apply": len(applicable),
                     "plan": plan,
                     "skipped": skipped,
@@ -29471,6 +29537,15 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         with _edit_page_for_timeline_edits(resolve_obj):
             for c in applicable:
                 sp = c["span"]
+                # Only the span goes: a clip crossing a span edge is cut there first,
+                # the later edge first so the earlier one keeps its frame.
+                razor = [*_timeline_razor_at(proj, tl, sp["end"], resolve=resolve_obj),
+                         *_timeline_razor_at(proj, tl, sp["start"], resolve=resolve_obj)]
+                if not all(step["success"] for step in razor):
+                    results.append({"action": c["action"], "span": sp, "result": {
+                        "error": "A clip crossing the span could not be razored, so nothing was "
+                                 "deleted for this cut", "razor": razor}})
+                    continue
                 res = _timeline_lift_range_impl(tl, {
                     "start_frame": sp["start"],
                     "end_frame": sp["end"],

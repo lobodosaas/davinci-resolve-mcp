@@ -99,6 +99,40 @@ class ApplyCutsApplyTest(unittest.TestCase):
         self.assertEqual(calls[1]["start_frame"], 0)
         self.assertFalse(calls[1]["ripple"])
 
+    def test_each_span_is_razored_at_its_end_then_its_start_before_the_delete(self):
+        """Only the span goes: a clip that crosses a span edge is cut there first.
+        Studio 21.1.1.10: without this a 20-frame pause inside one 634-frame clip
+        deleted the whole clip."""
+        steps = []
+        with mock.patch.object(s, "get_resolve", return_value=None), \
+             mock.patch.object(s, "_check", return_value=(None, _proj_with_tl(), None)), \
+             mock.patch.object(s, "_confirm_token_required", return_value=False), \
+             mock.patch.object(s, "_timeline_razor_at",
+                               side_effect=lambda proj, tl, frame, **_: steps.append(("razor", frame)) or []), \
+             mock.patch.object(s, "_timeline_lift_range_impl",
+                               side_effect=lambda tl, rp, **_: steps.append(("delete", rp["start_frame"])) or
+                               {"success": True, "deleted": 2}):
+            out = s.timeline("apply_cuts", {"dry_run": False, "cuts": [
+                {"action": "ripple_delete", "span": {"start": 100, "end": 120}},
+                {"action": "ripple_delete", "span": {"start": 300, "end": 330}}]})
+        self.assertEqual(steps, [("razor", 330), ("razor", 300), ("delete", 300),
+                                 ("razor", 120), ("razor", 100), ("delete", 100)])
+        self.assertEqual(out["applied"], 2)
+
+    def test_a_clip_that_cannot_be_razored_is_never_deleted_whole(self):
+        failed = [{"timeline_item_id": "v1", "frame": 120, "success": False, "error": "reversed"}]
+        with mock.patch.object(s, "get_resolve", return_value=None), \
+             mock.patch.object(s, "_check", return_value=(None, _proj_with_tl(), None)), \
+             mock.patch.object(s, "_confirm_token_required", return_value=False), \
+             mock.patch.object(s, "_timeline_razor_at", side_effect=[failed, []]), \
+             mock.patch.object(s, "_timeline_lift_range_impl") as delete:
+            out = s.timeline("apply_cuts", {"dry_run": False, "cuts": [
+                {"action": "ripple_delete", "span": {"start": 100, "end": 120}}]})
+        delete.assert_not_called()
+        self.assertEqual(out["applied"], 0)
+        self.assertIn("could not be razored", out["results"][0]["result"]["error"])
+        self.assertEqual(out["results"][0]["result"]["razor"], failed)
+
     def test_applied_response_includes_skipped(self):
         cuts = [
             {"action": "lift", "span": {"start": 0, "end": 10}},

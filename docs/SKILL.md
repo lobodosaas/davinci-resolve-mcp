@@ -1746,11 +1746,21 @@ Key actions:
 - `get_track_count(track_type)` — track_type: `"video"`, `"audio"`, `"subtitle"`
 - `get_transcript(with_timecodes?)` — read the subtitle track(s) as transcript
   text `{text, cue_count, has_subtitles, cues}`
-- `propose_cuts(cues?, long_pause_frames?)` — DRY-RUN: mechanically detect
-  candidate cuts (fillers, long pauses, repeats) from the transcript; proposes only
-- `apply_cuts(cuts, dry_run?, confirm_token?)` — apply a CutList as lift/ripple
-  deletes. DRY-RUN by default; applying is destructive (confirm-token gated, a
-  timeline version is archived first). Cuts apply latest-first
+- `propose_cuts(cues?, long_pause_frames? | long_pause_seconds?, pad_frames? |
+  pad_seconds?, language?, ripple?)` — DRY-RUN: mechanically detect filler-only
+  cues, repeated lines and long pauses from the subtitle transcript; read from
+  the timeline, silence before the first line and after the last one is
+  proposed too. `language` picks the filler words (`en` default, `pt`: "um" is
+  an English filler and a Portuguese word). `pad` keeps a margin of each pause
+  next to speech. `ripple:true` marks the cuts `ripple_delete`. Proposes only.
+- `apply_cuts(cuts, dry_run?, confirm_token?)` — remove each span of a CutList,
+  lift or ripple. A clip that crosses a span edge is razored there first
+  (`split_item`), so only the span goes; a failed razor fails that cut and
+  deletes nothing. Subtitles follow a ripple. Measured on Studio 21.1.1.10:
+  three pauses (head, middle, tail) out of one 634-frame clip in 15.4 s, 513
+  frames left, video, audio and captions still aligned. Before this, a 20-frame
+  pause inside that clip deleted the whole clip. DRY-RUN by default; applying
+  is confirm-token gated and archives the timeline first.
 - `add_track(track_type, sub_type?)` / `delete_track(track_type, index)`
 - `get_items(track_type, index)` — items on a track
 - `clip_where(track_type?, track_index?, name_contains?, duration_lt?, duration_gt?)` —

@@ -367,6 +367,42 @@ class SplitItemTest(unittest.TestCase):
         self.assertIn("confirm_token", str(out))
         self.assertEqual(mp.appends, [])
 
+    def test_a_caller_that_already_confirmed_is_not_asked_again(self):
+        """apply_cuts confirms the whole cut list once; its razor cuts carry that."""
+        proj, tl, mp, video, _ = self._fixture()
+        with mock.patch.object(s, "_confirm_token_required", return_value=True), \
+             mock.patch.object(s, "_playback_refusal", return_value=None):
+            out = s._timeline_split_item_impl(proj, tl, {"timeline_item_id": video.uid, "frame": 86440},
+                                              confirmed=True)
+        self.assertTrue(out["success"], out)
+        self.assertEqual(sorted(i.start for i in tl.tracks["video"][1]), [86400, 86440])
+
+    def test_razor_at_cuts_every_clip_that_crosses_the_frame(self):
+        proj, tl, mp, video, audio = self._fixture()
+        with mock.patch.object(s, "_confirm_token_required", return_value=True), \
+             mock.patch.object(s, "_playback_refusal", return_value=None):
+            done = s._timeline_razor_at(proj, tl, 86440)
+        self.assertEqual([(step["frame"], step["success"]) for step in done], [(86440, True)])
+        for kind in ("video", "audio"):
+            self.assertEqual(sorted((i.start, i.GetEnd()) for i in tl.tracks[kind][1]),
+                             [(86400, 86440), (86440, 86496)])
+
+    def test_razor_at_an_edge_or_in_a_gap_cuts_nothing(self):
+        proj, tl, mp, video, audio = self._fixture()
+        for frame in (86400, 86496, 90000):
+            with self.subTest(frame=frame):
+                self.assertEqual(s._timeline_razor_at(proj, tl, frame), [])
+        self.assertEqual(len(tl.tracks["video"][1]), 1)
+
+    def test_razor_at_reports_a_clip_it_could_not_cut_and_stops(self):
+        proj, tl, mp, video, audio = self._fixture()
+        with mock.patch.object(s, "_timeline_split_item_impl",
+                               return_value={"error": {"message": "reversed"}}) as split:
+            done = s._timeline_razor_at(proj, tl, 86440)
+        self.assertEqual(split.call_count, 2, "video, then the audio it could not reach through the link")
+        self.assertEqual([step["success"] for step in done], [False, False])
+        self.assertIn("reversed", str(done[0]["error"]))
+
     def test_registered_everywhere(self):
         from src.utils.destructive_hook import DESTRUCTIVE_ACTIONS_BY_TOOL, NATIVE_DRY_RUN_ACTIONS
         from src.utils.execution_lifecycle import classify_operation_risk
