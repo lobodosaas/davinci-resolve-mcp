@@ -100,7 +100,8 @@ come in longer lines, so run `pace_captions_live` after `create_subtitles`:
 {
   "action":"pace_captions_live",
   "params":{"track":1, "max_words":2, "min_seconds":0.17,
-            "fixes":{"Jundiran":"Jund Run"}}
+            "fixes":{"Jundi":"Jund", "Uyuk":"Run"},
+            "emphasis":["confirmou", "30 de maio", "Floripa 2027", "Jund Run Club"]}
 }
 ```
 
@@ -110,15 +111,63 @@ It reads the track, splits every caption and writes the result through
 - Each word becomes its own caption. A caption that would last under
   `min_seconds` joins a neighbour instead, up to `max_words` words.
 - The original caption's start and end are kept; the pieces fill that span.
-- Word times inside a caption are **estimated** by sharing its frames by letter
-  count. Resolve's own auto-caption word times are not used. Measured on a
-  59.94 fps timeline: 60 captions of one to three words became 62 of one or two.
+- A caption is split where Resolve heard each word start. When its word times
+  cannot be used (missing, not advancing, or a fix changed the word count), its
+  frames are shared by letter count instead.
 - `fixes` replaces text inside each caption before splitting, for names the
   transcription gets wrong.
 - `pacing` in the result reports `captions_before`, `captions_after`,
   `short_captions` (below `min_seconds` after grouping) and `skipped` (no words,
   or fewer frames than words). `dry_run:true` returns the plan and writes nothing.
-- A track that already fits returns `changed:false` and creates no revision.
+- A track with nothing to split (every caption skipped) returns `changed:false`
+  and creates no revision.
+
+### Emphasis: chosen words in the highlight colour
+
+Current short-form captions keep the text in one colour and put a few words in
+a second colour. `emphasis` does that: a list of words or phrases, picked by
+the caller after reading the transcript (`list_captions_live`). Pick the few
+that carry the message: names, numbers, dates, the verb that is the news.
+
+- Matching ignores case and punctuation. A phrase may run across captions.
+  Every occurrence is emphasised. Entries that match nothing come back in
+  `pacing.unmatched_emphasis`.
+- Every word that is not emphasised stays in the text colour.
+- Neighbouring emphasised words in one caption light up together.
+- A plain word may come before an emphasised one in a caption ("dia **30**"),
+  never after it: the caption is split there instead.
+- Without `emphasis` the usual spoken-word highlight is kept. `emphasis:[]`
+  leaves every word in the text colour.
+- The colours are the track's Word Highlight preset: `textRed/Green/Blue` and
+  `highlightRed/Green/Blue` in `set_subtitle_preset`. They have to differ.
+
+How it is stored. Measured on Word Highlight, Studio 21.1.1.10 on Linux, by
+burning in two probe timelines and counting highlight-colour pixels on every
+frame: Resolve highlights the **last listed word that has started**, while it
+has not ended. Before any word starts, the first word counts as started. So:
+
+| Word times, caption `[S, E)` | Rendered |
+| --- | --- |
+| `[S, E)` | highlight colour for the whole caption |
+| ended before the caption, `[S-0.5, S)` | text colour for the whole caption |
+| the only word, starts at or after `E` | highlight colour for the whole caption |
+| starts at or after `E`, listed before a word `[S, E)` | text colour; the other word is highlighted |
+| starts at or after `E`, listed after another word | the word is not drawn |
+| two words both `[S, E)` | only the second is highlighted |
+| `[S, E)` then a word that ended before `S` | neither is highlighted |
+| several words written as one entry, `"dia 30"` `[S, E)` | all highlighted |
+
+`pace_captions_live` writes a word that ended before the caption for every
+plain word, and one entry covering the caption for the emphasised words. The
+caption QC accepts those ended ("muted") words without asking them to tile the
+caption, and refuses one listed after a spoken word
+(`muted_word_after_spoken_word`), which is the last-but-one row above. The
+remaining words must still tile. A paced caption re-read by
+`list_captions_live` shows these word times, not speech times.
+
+Verified on a 10.6 s 59.94 fps clip: 19 captions, 9 with emphasis. On every
+frame of every caption, highlight-colour pixels were present exactly on the
+emphasised ones.
 
 Style is separate: `set_subtitle_preset` stays on the track across caption
 writes. Settings measured against a current MrBeast Short on a 1080x1920 frame

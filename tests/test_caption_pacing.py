@@ -60,6 +60,92 @@ class PaceCaptionsTest(unittest.TestCase):
             pace_captions([cap("um", 0, 10)], fps=0)
 
 
+def spoken(text, start, end, starts):
+    """A caption carrying Resolve's own word times; each word lasts until the next starts."""
+    words = [{"text": w, "start": a, "end": b} for w, a, b in zip(text.split(), starts, [*starts[1:], end])]
+    return {"id": str(start), "text": text, "start": start, "end": end, "words": words}
+
+
+class SpokenWordTimesTest(unittest.TestCase):
+    def test_captions_split_where_resolve_heard_the_next_word(self):
+        plan = pace_captions([spoken("e... já!", 100, 170, [100, 158])], fps=59.94, max_words=1, min_seconds=0)
+        self.assertEqual([(c["text"], c["start"], c["end"]) for c in plan["captions"]],
+                         [("e...", 100, 158), ("já!", 158, 170)])
+
+    def test_first_word_starts_with_the_caption_even_if_resolve_heard_it_earlier(self):
+        plan = pace_captions([spoken("um dois", 100, 160, [99, 130])], fps=30, max_words=1, min_seconds=0)
+        self.assertEqual([(c["start"], c["end"]) for c in plan["captions"]], [(100, 130), (130, 160)])
+
+    def test_word_times_that_do_not_advance_fall_back_to_letter_count(self):
+        # "a" and "gente" both heard at frame 100: no frame is left for "a".
+        plan = pace_captions([spoken("ab abcdef", 0, 80, [0, 0])], fps=30, max_words=1, min_seconds=0)
+        self.assertEqual([(c["start"], c["end"]) for c in plan["captions"]], [(0, 20), (20, 80)])
+
+    def test_word_times_are_ignored_when_a_fix_changes_the_word_count(self):
+        plan = pace_captions([spoken("JundRun Club", 0, 90, [0, 80])], fps=30, max_words=1, min_seconds=0,
+                             fixes={"JundRun": "Jund Run"})
+        self.assertEqual([c["text"] for c in plan["captions"]], ["Jund", "Run", "Club"])
+        self.assertEqual(plan["captions"][0]["end"], 33)
+
+
+class EmphasisTest(unittest.TestCase):
+    """Chosen words in the highlight colour, the rest in the text colour.
+
+    Measured on Word Highlight, Studio 21.1.1.10: a word that ended before the
+    caption starts is never highlighted; one word covering the caption always is.
+    """
+
+    def words(self, plan):
+        return [[(w["text"], w["start"], w["end"]) for w in c["words"]] for c in plan["captions"]]
+
+    def test_emphasised_word_covers_its_caption_and_the_others_are_muted(self):
+        plan = pace_captions([cap("Floripa 2027", 100, 140)], fps=30, max_words=1, min_seconds=0, emphasis=["2027"])
+        self.assertEqual(self.words(plan), [[("Floripa", 99.5, 100)], [("2027", 125, 140)]])
+
+    def test_plain_word_before_an_emphasised_one_shares_the_caption(self):
+        # "do" alone would flash, so it joins "Brasil"; "do" is muted, "Brasil" covers the caption.
+        plan = pace_captions([cap("do Brasil", 100, 128)], fps=59.94, emphasis=["brasil"])
+        self.assertEqual([c["text"] for c in plan["captions"]], ["do Brasil"])
+        self.assertEqual(self.words(plan), [[("do", 99.5, 100), ("Brasil", 100, 128)]])
+
+    def test_plain_word_never_follows_an_emphasised_one_in_a_caption(self):
+        # Resolve highlights the last listed word that started: a muted word after it blanks the highlight.
+        plan = pace_captions([cap("Brasil do", 100, 128)], fps=59.94, emphasis=["Brasil"])
+        self.assertEqual([c["text"] for c in plan["captions"]], ["Brasil", "do"])
+
+    def test_neighbouring_emphasised_words_light_up_together_as_one_word(self):
+        plan = pace_captions([cap("a year", 100, 112)], fps=59.94, emphasis=["a year"])
+        self.assertEqual([c["text"] for c in plan["captions"]], ["a year"])
+        self.assertEqual(self.words(plan), [[("a year", 100, 112)]])
+
+    def test_a_phrase_matches_across_captions_ignoring_case_and_punctuation(self):
+        plan = pace_captions([cap("destino do Jund", 0, 90), cap("Run Club.", 90, 150)], fps=30, max_words=1,
+                             min_seconds=0, emphasis=["jund run club"])
+        lit = [c["text"] for c in plan["captions"] if c["words"][-1]["end"] == c["end"]]
+        self.assertEqual(lit, ["Jund", "Run", "Club."])
+        self.assertEqual(plan["unmatched_emphasis"], [])
+
+    def test_an_emphasis_entry_that_matches_nothing_is_reported(self):
+        plan = pace_captions([cap("um dois", 0, 60)], fps=30, emphasis=["dois", "três"])
+        self.assertEqual(plan["unmatched_emphasis"], ["três"])
+
+    def test_empty_emphasis_mutes_every_word(self):
+        plan = pace_captions([cap("um dois", 10, 70)], fps=30, max_words=1, min_seconds=0, emphasis=[])
+        self.assertEqual(self.words(plan), [[("um", 9.5, 10)], [("dois", 29.5, 30)]])
+
+    def test_a_caption_on_frame_zero_mutes_inside_its_first_half_frame(self):
+        plan = pace_captions([cap("um", 0, 30)], fps=30, emphasis=[])
+        self.assertEqual(self.words(plan), [[("um", 0, 0.5)]])
+
+    def test_without_emphasis_words_keep_tiling_and_nothing_is_reported(self):
+        plan = pace_captions([cap("um dois", 0, 60)], fps=30)
+        self.assertNotIn("unmatched_emphasis", plan)
+
+    def test_emphasis_must_be_a_list_of_text(self):
+        with self.assertRaises(ValueError):
+            pace_captions([cap("um", 0, 10)], fps=30, emphasis="um")
+
+
 class PaceCaptionsLiveTest(unittest.TestCase):
     READ = {"success": True, "timeline": "Reel", "track": 1, "fps": 30,
             "captions": [cap("Floripa 2027", 100, 140), cap("a b c", 150, 152)]}
@@ -80,6 +166,12 @@ class PaceCaptionsLiveTest(unittest.TestCase):
                                             "min_frames": 5, "short_captions": [],
                                             "skipped": [{"id": "150", "reason": "fewer frames than words"}]})
         self.assertTrue(result["success"])
+
+    def test_emphasis_reaches_the_plan_and_unmatched_entries_come_back(self):
+        result, _, written = self.run_live({"max_words": 1, "min_seconds": 0, "emphasis": ["2027", "nada"]})
+        sent = written.call_args.args[3]
+        self.assertEqual([[w["text"] for w in c["words"] if w["end"] == c["end"]] for c in sent["add"]], [[], ["2027"]])
+        self.assertEqual(result["pacing"]["unmatched_emphasis"], ["nada"])
 
     def test_read_failure_is_returned_and_nothing_is_written(self):
         failure = {"success": False, "error": "Native timeline export failed"}

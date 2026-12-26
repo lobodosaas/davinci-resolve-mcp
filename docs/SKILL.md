@@ -471,9 +471,12 @@ Operating rules an agent must know:
 - **One or two words at a time**: `timeline_ai.pace_captions_live(max_words?=2,
   min_seconds?=0.17, fixes?)` splits every caption on the track in one call.
   Each word gets its own caption unless that caption would last under
-  `min_seconds`; then it joins a neighbour. Caption bounds are kept. Word times
-  inside a caption are estimated from letter count, not taken from Resolve.
-  `fixes` is a `{wrong: right}` map applied to caption text first. `dry_run`
+  `min_seconds`; then it joins a neighbour. Caption bounds are kept. A caption
+  is split where Resolve heard each word start, or by letter count when its
+  word times cannot be used. `fixes` is a `{wrong: right}` map applied to
+  caption text first. `emphasis` is the list of words or phrases the caller
+  picks to show in the highlight colour; every other word stays in the text
+  colour (Word Highlight only; see the guide for the measured rule). `dry_run`
   returns the plan without writing. It writes through `write_captions_live`, so
   the result is a new selected revision with the same verification.
 - **Offline subtitle DB edits**: `project_db` `list_captions` / `write_captions` /

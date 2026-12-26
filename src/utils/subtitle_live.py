@@ -341,7 +341,7 @@ def pace_captions_live(resolve, project, timeline, params, safe_dir):
         plan = pace_captions(read.get("captions", []), fps=read["fps"],
                              max_words=params.get("max_words", params.get("maxWords", 2)),
                              min_seconds=params.get("min_seconds", params.get("minSeconds", 0.17)),
-                             fixes=params.get("fixes"))
+                             fixes=params.get("fixes"), emphasis=params.get("emphasis"))
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"success": False, "error": str(exc)}
     before = len(read.get("captions", []))
@@ -349,6 +349,8 @@ def pace_captions_live(resolve, project, timeline, params, safe_dir):
               "captions_after": before - len(plan["delete"]) + len(plan["captions"]),
               "max_words": plan["max_words"], "min_frames": plan["min_frames"],
               "short_captions": plan["short_captions"], "skipped": plan["skipped"]}
+    if "unmatched_emphasis" in plan:
+        pacing["unmatched_emphasis"] = plan["unmatched_emphasis"]
     if not plan["delete"]:
         return {"success": True, "changed": False, "timeline": read.get("timeline"), "pacing": pacing}
     written = write_captions_live(resolve, project, timeline,

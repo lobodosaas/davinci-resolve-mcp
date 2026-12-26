@@ -253,6 +253,14 @@ test('QC boundary tolerance is half a tick, a quarter frame, at every rate', () 
     assert.deepEqual(checkCaptions([caption(0.3)], { fps }).issues.map((r) => r.code), ['word_gap']);
   }
 });
+test('a word that ended before its caption starts is muted: exempt from tiling, refused after a spoken word', () => {
+  const muted = { text: 'do', start: 99.5, end: 100 }, codes = (words, text) =>
+    checkCaptions([{ id: 'x', text, start: 100, end: 120, words }], { fps: 59.94 }).issues.map((r) => r.code);
+  assert.deepEqual(codes([muted], 'do'), []);
+  assert.deepEqual(codes([muted, { text: 'Brasil', start: 100, end: 120 }], 'do Brasil'), []);
+  assert.deepEqual(codes([muted, { text: 'Brasil', start: 100, end: 110 }], 'do Brasil'), ['word_gap']);
+  assert.deepEqual(codes([{ text: 'Brasil', start: 100, end: 120 }, muted], 'Brasil do'), ['muted_word_after_spoken_word']);
+});
 test('non-30fps timing converts through half-frame ticks without introducing gaps', async (t) => {
   quit(t);
   for (const fps of [24, 25, 30000 / 1001, 59.94]) {

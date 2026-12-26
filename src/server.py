@@ -29889,15 +29889,23 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         Native export -> caption codec -> native import as a selected revision;
         Resolve's re-export is decoded and must match text, bounds and word frames.
         Original retained and re-selected on failure. Never patches Project.db.
-      pace_captions_live(track?, max_words?=2, min_seconds?=0.17, fixes?, revision_name?, dry_run?)
-        -> write_captions_live result + pacing{captions_before, captions_after, short_captions, skipped}
+      pace_captions_live(track?, max_words?=2, min_seconds?=0.17, fixes?, emphasis?, revision_name?, dry_run?)
+        -> write_captions_live result + pacing{captions_before, captions_after, short_captions,
+           skipped, unmatched_emphasis?}
         One call for one-or-two-words-at-a-time captions: splits every caption on the
         track into captions of at most max_words words, one word each unless that
         caption would last under min_seconds, then it joins a neighbour. Caption bounds
-        are kept; word times inside a caption are ESTIMATED from letter count (Resolve's
-        auto-caption word times are not used). fixes {wrong: right} replaces text inside
-        each caption first (auto captions get names wrong). Run create_subtitles first,
-        set_subtitle_preset for the look. Same revision/verification as write_captions_live.
+        are kept. A caption is split where Resolve heard each word start; when its word
+        times cannot be used, its frames are shared by letter count. fixes {wrong: right}
+        replaces text inside each caption first (auto captions get names wrong).
+        emphasis: the words or phrases YOU pick to show in the highlight colour (read the
+        transcript with list_captions_live and choose the few that carry the message);
+        every other word stays in the text colour. Case and punctuation are ignored, a
+        phrase may run across captions, entries that match nothing come back in
+        unmatched_emphasis. Without emphasis the usual spoken-word highlight is kept.
+        The highlight colour comes from set_subtitle_preset (highlightRed/Green/Blue);
+        with emphasis it must differ from the text colour. Word Highlight only.
+        Run create_subtitles first. Same revision/verification as write_captions_live.
       detect_scene_cuts(background?) -> {success | job_id}
       analyze_dolby_vision(clip_ids?, analysis_type?, background?) -> {success | job_id}
       grab_still() -> {success}
