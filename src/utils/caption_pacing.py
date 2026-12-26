@@ -10,6 +10,10 @@ Emphasis (measured on the Word Highlight preset, Studio 21.1.1.10): Resolve
 highlights the last listed word that has started, while it has not ended. So a
 word that ended before its caption shows stays in the text colour ("muted"),
 and one word covering the whole caption stays in the highlight colour.
+
+A weak caption joins the caption it touches, the one after it first: one too
+short to read, or a lone emphasised connective (a highlighted "de" on its own
+reads as a mistake). The join may cross the original caption boundary.
 """
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -96,6 +100,39 @@ def _groups(frames: Sequence[int], max_words: int, min_frames: int,
     return sizes[::-1]
 
 
+def _weak(piece: Dict[str, Any], min_frames: int) -> bool:
+    if sum(piece["lengths"]) < min_frames:
+        return True
+    word = _norm(piece["words"][0])
+    return len(piece["words"]) == 1 and bool(piece["lit"] and piece["lit"][0]) and len(word) <= 2 and word.isalpha()
+
+
+def _join_weak(pieces: List[Dict[str, Any]], max_words: int, min_frames: int) -> List[Dict[str, Any]]:
+    """Merge each weak piece into the piece it touches: the next one first, then the previous."""
+    def joined(a, b):
+        lit = (a["lit"] or []) + (b["lit"] or [])
+        if a["start"] + sum(a["lengths"]) != b["start"] or len(a["words"]) + len(b["words"]) > max_words:
+            return None
+        if any(first and not second for first, second in zip(lit, lit[1:])):
+            return None  # a plain word after an emphasised one blanks the highlight
+        return {"words": a["words"] + b["words"], "lengths": a["lengths"] + b["lengths"],
+                "start": a["start"], "lit": lit if a["lit"] is not None else None}
+
+    i = 0
+    while i < len(pieces):
+        if _weak(pieces[i], min_frames):
+            after = joined(pieces[i], pieces[i + 1]) if i + 1 < len(pieces) else None
+            before = joined(pieces[i - 1], pieces[i]) if i and not after else None
+            if after:
+                pieces[i:i + 2] = [after]
+                continue  # the joined piece may still be weak
+            if before:
+                pieces[i - 1:i + 1] = [before]
+                continue
+        i += 1
+    return pieces
+
+
 def pace_captions(captions: Sequence[Dict[str, Any]], *, fps: float, max_words: int = 2,
                   min_seconds: float = 0.17, fixes: Optional[Dict[str, str]] = None,
                   emphasis: Optional[Sequence[str]] = None) -> Dict[str, Any]:
@@ -117,7 +154,7 @@ def pace_captions(captions: Sequence[Dict[str, Any]], *, fps: float, max_words: 
     if emphasis is not None and (isinstance(emphasis, str) or not all(isinstance(e, str) for e in emphasis)):
         raise ValueError("emphasis must be a list of words or phrases")
     min_frames = round(min_seconds * fps)
-    out: List[Dict[str, Any]] = []
+    pieces: List[Dict[str, Any]] = []
     delete: List[str] = []
     skipped: List[Dict[str, str]] = []
     short: List[Dict[str, Any]] = []
@@ -144,23 +181,29 @@ def pace_captions(captions: Sequence[Dict[str, Any]], *, fps: float, max_words: 
         delete.append(str(caption["id"]))
         cursor, index = start, 0
         for size in _groups(frames, max_words, min_frames, lit):
-            group, piece_start = words[index:index + size], cursor
-            timed = []
-            for word, length in zip(group, frames[index:index + size]):
-                timed.append({"text": word, "start": cursor, "end": cursor + length})
-                cursor += length
-            if lit is not None:
-                plain = [w for w, on in zip(group, lit[index:index + size]) if not on]
-                muted_end = max(piece_start, 0.5)  # frame 0 has nothing before it
-                timed = [{"text": w, "start": muted_end - 0.5, "end": muted_end} for w in plain]
-                if len(plain) < size:  # emphasised words light up together, as one word
-                    timed.append({"text": " ".join(group[len(plain):]), "start": piece_start, "end": cursor})
+            lengths = frames[index:index + size]
+            pieces.append({"words": words[index:index + size], "lengths": lengths, "start": cursor,
+                           "lit": lit[index:index + size] if lit is not None else None})
+            cursor += sum(lengths)
             index += size
-            piece = {"text": " ".join(group), "start": piece_start, "end": cursor, "words": timed}
-            out.append(piece)
-            if piece["end"] - piece["start"] < min_frames:
-                short.append({"text": piece["text"], "start": piece["start"],
-                              "frames": piece["end"] - piece["start"]})
+    out: List[Dict[str, Any]] = []
+    for joined in _join_weak(pieces, max_words, min_frames):
+        group, piece_start, cursor = joined["words"], joined["start"], joined["start"]
+        timed = []
+        for word, length in zip(group, joined["lengths"]):
+            timed.append({"text": word, "start": cursor, "end": cursor + length})
+            cursor += length
+        if joined["lit"] is not None:
+            plain = [w for w, on in zip(group, joined["lit"]) if not on]
+            muted_end = max(piece_start, 0.5)  # frame 0 has nothing before it
+            timed = [{"text": w, "start": muted_end - 0.5, "end": muted_end} for w in plain]
+            if len(plain) < len(group):  # emphasised words light up together, as one word
+                timed.append({"text": " ".join(group[len(plain):]), "start": piece_start, "end": cursor})
+        piece = {"text": " ".join(group), "start": piece_start, "end": cursor, "words": timed}
+        out.append(piece)
+        if piece["end"] - piece["start"] < min_frames:
+            short.append({"text": piece["text"], "start": piece["start"],
+                          "frames": piece["end"] - piece["start"]})
     plan = {"captions": out, "delete": delete, "skipped": skipped, "short_captions": short,
             "max_words": max_words, "min_frames": min_frames}
     if emphasis is not None:
