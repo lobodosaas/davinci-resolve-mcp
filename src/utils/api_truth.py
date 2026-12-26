@@ -632,7 +632,7 @@ API_TRUTH: List[Dict[str, Any]] = [
                        "reporting a missing thumbnail.",
         "tags": ["timeline", "thumbnail", "silent-failure", "page-dependent"],
         "submit": "missing",
-        "mitigation": ["color_page_for_thumbnails", "_timeline_thumbnail_contact_sheet"],
+        "mitigation": ["color_page_for_thumbnails", "_contact_sheet_clip_thumbnails"],
     },
     {
         "symbol": "Timeline.GetCurrentClipThumbnailImage (foreground only)",

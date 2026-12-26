@@ -9105,22 +9105,73 @@ def _timeline_contact_sheet_samples(tl, p: Dict[str, Any]) -> Tuple[Optional[Lis
     return samples, None
 
 
-def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, Any]:
-    samples, sample_err = _timeline_contact_sheet_samples(tl, p)
-    if sample_err:
-        return sample_err
-    if not samples:
-        return _err("No frames or timeline markers available for thumbnail contact sheet")
-    project_name, project_id = _project_name_and_id(proj)
-    root = resolve_media_analysis_output_root(
-        project_name=project_name,
-        project_id=project_id,
-        analysis_root=p.get("analysis_root"),
-        source_paths=[],
-        create=True,
-    )
-    if not root.get("success"):
-        return root
+#: Width in pixels of one frame-exact contact-sheet sample.
+_CONTACT_SHEET_WIDTH = 320
+
+_CONTACT_SHEET_CLIP_THUMBNAIL_WARNING = (
+    "Not frame exact: ffmpeg is not on PATH, so each sample is its CLIP's thumbnail "
+    "(GetCurrentClipThumbnailImage). Samples inside one clip show the same image under "
+    "different timecodes. Install ffmpeg, or read single frames with timeline_frame capture."
+)
+
+
+def _contact_sheet_frame_exact() -> bool:
+    """Frame-exact samples need ffmpeg, to bring the exported still down to a thumbnail."""
+    return bool(shutil.which("ffmpeg"))
+
+
+def _contact_sheet_exact_rgb(proj, tl, frame: int):
+    """The viewer's frame at `frame`: ((width, height, rgb24), None), or (None, why not)."""
+    image = _playhead_frame_export(proj, tl, {"frame": frame, "format": "png"})
+    if isinstance(image, dict):
+        error = image.get("error")
+        message = error.get("message") if isinstance(error, dict) else error
+        return None, message or "The frame could not be exported"
+    try:
+        done = subprocess.run(
+            [shutil.which("ffmpeg") or "ffmpeg", "-loglevel", "error", "-i", "pipe:0",
+             "-vf", f"scale={_CONTACT_SHEET_WIDTH}:-2:flags=lanczos", "-frames:v", "1",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+            input=image.data, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"ffmpeg could not scale the exported frame: {exc}"
+    row = _CONTACT_SHEET_WIDTH * 3
+    if done.returncode != 0 or not done.stdout or len(done.stdout) % row:
+        why = done.stderr.decode("utf-8", "replace").strip() or "unexpected output size"
+        return None, f"ffmpeg could not scale the exported frame: {why[:300]}"
+    return (_CONTACT_SHEET_WIDTH, len(done.stdout) // row, done.stdout), None
+
+
+def _contact_sheet_exact_samples(proj, tl, samples: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each sample is the viewer's frame exported at its own playhead position.
+
+    GetCurrentClipThumbnailImage, the older route, returns the CLIP's thumbnail:
+    every frame inside one clip came back as the same image under a different
+    timecode label (Studio 21.1.1.10: five frames of one clip, five identical
+    thumbnails). _playhead_frame_export seeks, confirms the seek, exports and
+    puts the playhead back, on whatever page the user is on.
+    """
+    for sample in samples:
+        frame = _marker_display_frame(tl, sample["frame"])
+        timecode, tc_err = _timeline_frame_id_to_timecode(tl, frame)
+        if tc_err:
+            sample["error"] = tc_err.get("error")
+            continue
+        try:
+            rgb, why_not = _contact_sheet_exact_rgb(proj, tl, frame)
+        except Exception as exc:
+            rgb, why_not = None, str(exc)
+        if rgb is None:
+            sample["error"] = why_not
+            continue
+        sample["timecode"] = timecode
+        sample["thumbnail_rgb"] = rgb
+        sample["thumbnail_available"] = True
+    return samples
+
+
+def _contact_sheet_clip_thumbnails(tl, samples: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Fallback without ffmpeg: each sample is its clip's thumbnail, NOT its own frame."""
     original_timecode = None
     try:
         original_timecode = tl.GetCurrentTimecode()
@@ -9174,6 +9225,27 @@ def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, 
                 sampled.append(sample)
         finally:
             _restore_playhead(tl, original_timecode, what="the contact sheet")
+    return sampled
+
+
+def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, Any]:
+    samples, sample_err = _timeline_contact_sheet_samples(tl, p)
+    if sample_err:
+        return sample_err
+    if not samples:
+        return _err("No frames or timeline markers available for thumbnail contact sheet")
+    project_name, project_id = _project_name_and_id(proj)
+    root = resolve_media_analysis_output_root(
+        project_name=project_name,
+        project_id=project_id,
+        analysis_root=p.get("analysis_root"),
+        source_paths=[],
+        create=True,
+    )
+    if not root.get("success"):
+        return root
+    exact = _contact_sheet_frame_exact()
+    sampled = _contact_sheet_exact_samples(proj, tl, samples) if exact else _contact_sheet_clip_thumbnails(tl, samples)
     sheet_samples = [sample for sample in sampled if sample.get("thumbnail_rgb")]
     if not sheet_samples:
         return {"success": False, "samples": sampled, "error": "No thumbnails could be sampled"}
@@ -9202,6 +9274,7 @@ def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, 
         "width": width,
         "height": height,
         "sample_count": len(sheet_samples),
+        "frame_exact": exact,
         "samples": sampled,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "review_guidance": [
@@ -9212,16 +9285,20 @@ def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, 
     with open(metadata_path, "w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
-    return {
+    result = {
         "success": True,
         "path": path,
         "metadata_path": metadata_path,
         "width": width,
         "height": height,
         "sample_count": len(sheet_samples),
+        "frame_exact": exact,
         "samples": sampled,
         "project_root": root["project_root"],
     }
+    if not exact:
+        result["warnings"] = [_CONTACT_SHEET_CLIP_THUMBNAIL_WARNING]
+    return result
 
 
 def _timeline_marker_thumbnail_review(proj, tl, p: Dict[str, Any]) -> Dict[str, Any]:
@@ -28680,12 +28757,14 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         # example: action_help(name='<action_name>')
       apply_look_to_items(target_ids, cdl?|copy_from_item_id?, dry_run?) -> {success}
         # example: action_help(name='<action_name>')
-      thumbnail_contact_sheet(frames?|max_samples?, analysis_root?) -> {path, samples}
+      thumbnail_contact_sheet(frames?|max_samples?, analysis_root?) -> {path, samples, frame_exact, warnings?}
         frames are relative to the timeline start (frame 0 = first frame), like marker frameIds.
-        NOT WYSIWYG: thumbnails are decoded from source media and exclude Fusion
-        composition output (grade reflection is unreliable). Never present a
-        contact sheet as proof of a Fusion/grade change — use gallery_stills
-        grab_and_export or an extracted RENDERED frame for that.
+        frame_exact=true (ffmpeg on PATH): each sample is the viewer's frame exported at
+        that playhead position, the same route as timeline_frame capture, so grade, Fusion
+        and titles show; the subtitle track is not included.
+        frame_exact=false (no ffmpeg): each sample is its CLIP's thumbnail, the same image
+        for every frame inside one clip, decoded from source media without Fusion output.
+        Never present that fallback as proof of what a frame shows.
       marker_thumbnail_review(max_samples?, analysis_root?) -> {path, samples, review_guidance}
       edit_kernel_capabilities() -> {supported, partially_supported, unsupported}
       probe_edit_kernel_item(clip_ids? selected? timeline_item?) -> {items, count}
