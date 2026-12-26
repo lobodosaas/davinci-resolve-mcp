@@ -108,17 +108,24 @@ function checkCaptions(captions, { maxCharacters = 24, fps = 30 } = {}) {
     if (length > maxCharacters) add('overflow_length', { characters: length, maxCharacters, severity: 'warning' });
     for (const code of c.decodeIssues || []) add(code);
     if (!c.words.length) add('missing_word_timings');
-    let cursor = c.start;
+    let cursor = c.start, spoken = 0;
     c.words.forEach((w, word) => {
       if (!Number.isFinite(w.start) || !Number.isFinite(w.end)) { add('missing_word_timing', { word }); return; }
       if (w.end <= w.start) add('zero_or_negative_word_duration', { word });
-      const tolerance = word === 0 ? boundaryTolerance : epsilon;
+      // Muted: the word ended before the caption shows, so Word Highlight never
+      // highlights it. Resolve highlights the LAST listed word that has started,
+      // so a muted word listed after a spoken one blanks the spoken one too.
+      if (w.end > w.start && w.end <= c.start + epsilon) {
+        if (spoken) add('muted_word_after_spoken_word', { word });
+        return;
+      }
+      const tolerance = spoken++ === 0 ? boundaryTolerance : epsilon;
       if (w.start > cursor + tolerance) add('word_gap', { word, start: cursor, end: w.start });
       if (w.start < cursor - tolerance) add('word_overlap', { word });
       if (w.start < c.start - boundaryTolerance || w.end > c.end + boundaryTolerance) add('word_outside_caption', { word });
       cursor = Math.max(cursor, w.end);
     });
-    if (c.words.length && cursor < c.end - boundaryTolerance) add('word_gap', { start: cursor, end: c.end });
+    if (spoken && cursor < c.end - boundaryTolerance) add('word_gap', { start: cursor, end: c.end });
   }
   return { ok: issues.length === 0, issues, fps, maxCharacters,
     note: 'Length is a heuristic, not a pixel-boundary or render check. Review burned-in frames.' };

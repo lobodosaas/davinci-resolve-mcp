@@ -57,6 +57,7 @@ from src.utils import render_audio_codec as _render_audio_codec
 from src.utils.subtitle_live import set_subtitle_preset as _set_live_subtitle_preset
 from src.utils.subtitle_live import list_captions_live as _list_live_captions
 from src.utils.subtitle_live import write_captions_live as _write_live_captions
+from src.utils.subtitle_live import pace_captions_live as _pace_live_captions
 from src.utils.title_library import list_title_presets as _list_installed_title_presets
 from src.utils.title_controls import title_text_targets as _title_text_targets
 from src.utils.title_controls import title_text_keys as _title_text_keys
@@ -29888,6 +29889,23 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         Native export -> caption codec -> native import as a selected revision;
         Resolve's re-export is decoded and must match text, bounds and word frames.
         Original retained and re-selected on failure. Never patches Project.db.
+      pace_captions_live(track?, max_words?=2, min_seconds?=0.17, fixes?, emphasis?, revision_name?, dry_run?)
+        -> write_captions_live result + pacing{captions_before, captions_after, short_captions,
+           skipped, unmatched_emphasis?}
+        One call for one-or-two-words-at-a-time captions: splits every caption on the
+        track into captions of at most max_words words, one word each unless that
+        caption would last under min_seconds, then it joins a neighbour. Caption bounds
+        are kept. A caption is split where Resolve heard each word start; when its word
+        times cannot be used, its frames are shared by letter count. fixes {wrong: right}
+        replaces text inside each caption first (auto captions get names wrong).
+        emphasis: the words or phrases YOU pick to show in the highlight colour (read the
+        transcript with list_captions_live and choose the few that carry the message);
+        every other word stays in the text colour. Case and punctuation are ignored, a
+        phrase may run across captions, entries that match nothing come back in
+        unmatched_emphasis. Without emphasis the usual spoken-word highlight is kept.
+        The highlight colour comes from set_subtitle_preset (highlightRed/Green/Blue);
+        with emphasis it must differ from the text colour. Word Highlight only.
+        Run create_subtitles first. Same revision/verification as write_captions_live.
       detect_scene_cuts(background?) -> {success | job_id}
       analyze_dolby_vision(clip_ids?, analysis_type?, background?) -> {success | job_id}
       grab_still() -> {success}
@@ -29916,6 +29934,9 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "write_captions_live":
         return _write_live_captions(get_resolve(), proj, tl,
                                     {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}, _resolve_safe_dir)
+    elif action == "pace_captions_live":
+        return _pace_live_captions(get_resolve(), proj, tl,
+                                   {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}, _resolve_safe_dir)
     elif action == "detect_scene_cuts":
         return _run_maybe_background(
             "timeline_ai.detect_scene_cuts", p, lambda: {"success": bool(tl.DetectSceneCuts())}
@@ -29940,7 +29961,7 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "grab_all_stills":
         stills = tl.GrabAllStills(p.get("source", 1))
         return {"count": len(stills) if stills else 0}
-    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
+    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","pace_captions_live","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
