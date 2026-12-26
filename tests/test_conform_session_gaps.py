@@ -157,6 +157,19 @@ class ExportCaptureTest(unittest.TestCase):
         self.assertEqual(out["error"]["code"], "EXPORT_FRAME_FAILED")
         self.assertIn("quality='render'", out["error"]["remediation"])
 
+    def test_a_false_export_on_the_deliver_page_names_the_page(self):
+        """Studio 21.1.1.10: the same frame exports on Edit and writes nothing on Deliver,
+        where every render leaves Resolve."""
+        tl = _ExportTimeline()
+        proj = _ExportProject(tl, writes=False, returns=False)
+        resolve = _Resolve()
+        resolve.page = "deliver"
+        out, _, _, resolve = self._capture({}, tl=tl, proj=proj, resolve=resolve)
+        self.assertEqual(out["error"]["code"], "EXPORT_FRAME_PAGE")
+        self.assertIn("Deliver page", out["error"]["message"])
+        self.assertIn("open_page", out["error"]["remediation"])
+        self.assertEqual(resolve.opened, [])  # refused, not worked around: no page switch
+
     def test_an_unreadable_playhead_names_the_page(self):
         out, _, _, _ = self._capture({}, tl=_ExportTimeline(unreadable=True))
         self.assertEqual(out["error"]["code"], "PLAYHEAD_UNREADABLE")

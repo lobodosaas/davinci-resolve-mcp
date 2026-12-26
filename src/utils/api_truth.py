@@ -4002,7 +4002,12 @@ API_TRUTH: List[Dict[str, Any]] = [
                    "so there is no project state to put back. The image format "
                    "follows the file extension. Not measured: whether a subtitle "
                    "track is burned in. The Media and Fusion pages report no "
-                   "timeline playhead, so a named frame cannot be sought there.",
+                   "timeline playhead, so a named frame cannot be sought there. "
+                   "On the Deliver page it returns False and writes nothing "
+                   "(Studio 21.1.1.10 on Linux, 2026-12-26: the same frame of the "
+                   "same timeline failed on Deliver and exported on Edit). A render "
+                   "leaves Resolve on Deliver, so a capture right after one fails "
+                   "until another page is opened.",
         "recommended": "Use it for frame evidence: timeline_frame capture "
                        "(quality='frame', the default) seeks, reads the playhead "
                        "back BY FRAME before exporting (a True from "

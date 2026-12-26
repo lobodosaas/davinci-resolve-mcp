@@ -18185,6 +18185,22 @@ def _playhead_frame_export(proj, tl, p: Dict[str, Any], teardown: Optional[List[
             time.sleep(0.05)
             waited += 0.05
         if not os.path.isfile(path):
+            try:
+                page = get_resolve().GetCurrentPage()
+            except Exception:
+                page = None
+            if page == "deliver":
+                # Studio 21.1.1.10 on Linux: the same frame exports on the Edit page
+                # and writes nothing on Deliver, where every render leaves Resolve.
+                return _err(
+                    f"ExportCurrentFrameAsStill returned {exported!r} and wrote no file: "
+                    "it does not export on the Deliver page",
+                    code="EXPORT_FRAME_PAGE", category="precondition", retryable=True,
+                    remediation="Open the Edit, Cut or Color page first: "
+                                "resolve_control(action='open_page', params={'page': 'edit'}). "
+                                "A render leaves Resolve on the Deliver page.",
+                    state={"timecode": at_tc, "page": page},
+                )
             return _err(
                 f"ExportCurrentFrameAsStill returned {exported!r} and wrote no file",
                 code="EXPORT_FRAME_FAILED", category="api_error",
@@ -29811,6 +29827,8 @@ def timeline_frame(action: str, params: Optional[Dict[str, Any]] = None) -> Any:
       quality      'frame' (default) exports exactly that frame with
                    Project.ExportCurrentFrameAsStill: frame-accurate, full
                    resolution, ~0.2 s, no page switch, no render settings.
+                   It writes nothing on the Deliver page, where a render leaves
+                   Resolve (EXPORT_FRAME_PAGE): open the Edit page first.
                    'preview' is the same export bounded to max_width 1280.
                    'render' renders the frame as a one-frame render job — only
                    when asked for by name. 'thumbnail' is instant and touches
