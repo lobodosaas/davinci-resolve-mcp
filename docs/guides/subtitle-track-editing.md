@@ -167,8 +167,9 @@ Node runtime (22.16+ or 23.8+, which provide `node:sqlite` `backup()`; tested on
 Results contain `fps`, `timeUnit:"timeline_frames"` and `captions` with
 `id`, `text`, `start`, `end`, `words:[{text,start,end}]`, `originalWords`,
 `anchor` and any `decodeIssues`. Bounds are absolute timeline frames, with
-exclusive ends. Word frames may be fractional because storage uses 60 ticks
-per second. Caption starts/ends must be nonnegative integer frames.
+exclusive ends. Word frames may be fractional because storage uses two ticks
+per timeline frame, at every frame rate. Caption starts/ends must be
+nonnegative integer frames.
 
 Current words come from protobuf fields 14/15/16; original AI words from
 18/19/20. Field 21 is a frame anchor. The decoder accounts for a caption moved
@@ -205,7 +206,7 @@ additions clear inherited AI history and markers. `Items` associations are
 re-indexed by time without modifying `FusionCompHolderItems`.
 
 Invalid word intervals, gaps, overlaps, conflicting IDs, or captions that
-overlap are rejected. Boundaries are quantised to 60 Hz before verification;
+overlap are rejected. Boundaries are quantised to half frames before verification;
 a word that becomes zero length after rounding is also rejected. Existing
 untouched captions are reported by QC rather than silently retimed.
 
