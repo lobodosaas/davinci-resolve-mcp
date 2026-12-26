@@ -9,8 +9,10 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
+from src.utils import caption_styles
 from src.utils.caption_pacing import pace_captions
 from src.utils.resolve_writes import set_current_timeline, describe_switch_failure
 from src.utils.title_library import find_subtitle_preset
@@ -218,12 +220,48 @@ def _revise(resolve, project, timeline, params, safe_dir, *, dry_run, build, che
                 result["staging_directory"] = str(staging)
 
 
+def with_style(params):
+    """Fill ``preset`` and ``inputs`` from the named ``style``. Explicit inputs win
+    key by key, an explicit preset wins, and ``position`` is shorthand for inputs.position."""
+    if params.get("save_style") is not None:
+        caption_styles.check_name(params["save_style"])
+    if params.get("style") is None and params.get("position") is None:
+        return params
+    style = caption_styles.find(params["style"]) if params.get("style") is not None else {"inputs": {}}
+    inputs = params.get("inputs") or {}
+    if not isinstance(inputs, dict):
+        raise ValueError("inputs must be an object")
+    merged = {**style["inputs"], **inputs}
+    if params.get("position") is not None:
+        merged["position"] = params["position"]
+    filled = {**params, "inputs": merged}
+    if style.get("preset") and not params.get("preset"):
+        filled["preset"] = style["preset"]
+    return filled
+
+
+def _keep_style(params, result, preset, inputs):
+    """Save the look a successful, non-preview call applied under params.save_style."""
+    name = params.get("save_style")
+    if name is None or not result.get("success") or result.get("dry_run"):
+        return result
+    try:
+        caption_styles.save(name, {"preset": preset, "inputs": inputs})
+    except (OSError, ValueError) as exc:
+        return {**result, "warnings": [*result.get("warnings", []), f"Style {name!r} was not saved: {exc}"]}
+    return {**result, "saved_style": name}
+
+
 def set_subtitle_preset(resolve, project, timeline, params, safe_dir):
     """Create and select a verified revision; restore original on any failure."""
     checked = _preflight(timeline, params)
     if isinstance(checked, dict):
         return checked
     node, dry_run, track = checked
+    try:
+        params = with_style(params)
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
     inputs = params.get("inputs", {})
     if not isinstance(inputs, dict):
         return {"success": False, "error": "inputs must be an object"}
@@ -257,10 +295,11 @@ def set_subtitle_preset(resolve, project, timeline, params, safe_dir):
         if actual.get("templateId") != patch.get("templateId") or actual.get("inputs") != patch.get("after"):
             raise RuntimeError("Resolve did not retain the requested subtitle controls")
 
-    return _revise(resolve, project, timeline, params, safe_dir, dry_run=dry_run, build=build, check=check, report={
+    result = _revise(resolve, project, timeline, params, safe_dir, dry_run=dry_run, build=build, check=check, report={
         "verification": "resolve_reexport_preset_readback_and_live_edit_inventory",
         "verified_components": ["track_counts", "item_names", "item_bounds", "media_ids", "subtitle_preset_controls"],
         "unverified_components": ["markers", "grades", "other_fusion_compositions", "audio_content"]})
+    return _keep_style(params, result, params.get("preset"), inputs)
 
 
 def _caption_shape(captions):
@@ -327,6 +366,25 @@ def write_captions_live(resolve, project, timeline, params, safe_dir):
                        "unverified_components": ["markers", "grades", "fusion_compositions", "audio_content"]})
 
 
+def _paced(read, params):
+    """(plan, summary) for the captions one ``inspect_captions`` read returned."""
+    try:
+        plan = pace_captions(read.get("captions", []), fps=read["fps"],
+                             max_words=params.get("max_words", params.get("maxWords", 2)),
+                             min_seconds=params.get("min_seconds", params.get("minSeconds", 0.17)),
+                             fixes=params.get("fixes"), emphasis=params.get("emphasis"))
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(str(exc)) from exc
+    before = len(read.get("captions", []))
+    pacing = {"captions_before": before,
+              "captions_after": before - len(plan["delete"]) + len(plan["captions"]),
+              "max_words": plan["max_words"], "min_frames": plan["min_frames"],
+              "short_captions": plan["short_captions"], "skipped": plan["skipped"]}
+    if "unmatched_emphasis" in plan:
+        pacing["unmatched_emphasis"] = plan["unmatched_emphasis"]
+    return plan, pacing
+
+
 def pace_captions_live(resolve, project, timeline, params, safe_dir):
     """Split a subtitle track into captions of one or two words, as one verified revision.
 
@@ -338,22 +396,107 @@ def pace_captions_live(resolve, project, timeline, params, safe_dir):
     if not read.get("success"):
         return read
     try:
-        plan = pace_captions(read.get("captions", []), fps=read["fps"],
-                             max_words=params.get("max_words", params.get("maxWords", 2)),
-                             min_seconds=params.get("min_seconds", params.get("minSeconds", 0.17)),
-                             fixes=params.get("fixes"), emphasis=params.get("emphasis"))
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        plan, pacing = _paced(read, params)
+    except ValueError as exc:
         return {"success": False, "error": str(exc)}
-    before = len(read.get("captions", []))
-    pacing = {"captions_before": before,
-              "captions_after": before - len(plan["delete"]) + len(plan["captions"]),
-              "max_words": plan["max_words"], "min_frames": plan["min_frames"],
-              "short_captions": plan["short_captions"], "skipped": plan["skipped"]}
-    if "unmatched_emphasis" in plan:
-        pacing["unmatched_emphasis"] = plan["unmatched_emphasis"]
     if not plan["delete"]:
         return {"success": True, "changed": False, "timeline": read.get("timeline"), "pacing": pacing}
     written = write_captions_live(resolve, project, timeline,
                                   {**params, "delete": plan["delete"], "add": plan["captions"], "replace": []},
                                   safe_dir)
     return {**written, "pacing": pacing}
+
+
+_ONE_REVISION_PRESETS = (None, "Word Highlight", "Lollipop")
+
+
+def _wait_for_captions(timeline, wait_seconds, sleep, step=2):
+    """Captions on subtitle track 1 once their count stops changing; 0 when none show in time.
+
+    CreateSubtitlesFromAudio returns about a second after it starts; the track
+    shows up later (about 30 s for a 10 s clip on Studio 21.1.1.10).
+    """
+    seen, waited = 0, 0
+    while waited < wait_seconds:
+        sleep(step)
+        waited += step
+        count = len(timeline.GetItemListInTrack("subtitle", 1) or []) if timeline.GetTrackCount("subtitle") else 0
+        if count and count == seen:
+            return count
+        seen = count
+    return 0
+
+
+def caption_live(resolve, project, timeline, params, safe_dir, *, transcribe, sleep=time.sleep):
+    """Captions in one call: transcribe when the timeline has none, then style and
+    pace them as ONE verified revision.
+
+    ``transcribe()`` starts Resolve's auto captions. The style edit and the caption
+    edit are chained on the exported timeline, so Resolve imports a single revision
+    and both are read back from its re-export.
+    """
+    transcribed = False
+    if not timeline.GetTrackCount("subtitle"):
+        if params.get("dry_run"):
+            return {"success": False, "error": "dry_run needs a subtitle track: a preview does not start a transcription"}
+        started = transcribe()
+        wait = params.get("wait_seconds", params.get("waitSeconds", 180))
+        if not _wait_for_captions(timeline, wait, sleep):
+            return {"success": False, "transcription": started,
+                    "error": f"No captions appeared within {wait} s of starting the transcription"}
+        transcribed = True
+    checked = _preflight(timeline, params)
+    if isinstance(checked, dict):
+        return checked
+    node, dry_run, track = checked
+    try:
+        styled = with_style(params)
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
+    inputs, preset = styled.get("inputs") or {}, styled.get("preset")
+    if preset not in _ONE_REVISION_PRESETS:
+        return {"success": False, "error": f"caption_live styles with the bundled presets only. Apply {preset!r} with "
+                                           "set_subtitle_preset first, then call caption_live without a preset"}
+    restyle = bool(inputs or preset)
+    pacing = {}
+
+    def build(source, output, staging):
+        current, patch = source, {}
+        if restyle:
+            current = staging / "styled.drt"
+            request = {"source": str(source), "output": str(current), "track": track, "inputs": inputs}
+            if preset:
+                request["preset"] = preset
+            done = _codec(node, request)
+            patch["style"] = {"templateId": done.get("templateId"), "after": done.get("after")}
+        read = _codec(node, {"operation": "inspect_captions", "source": str(current), "track": track})
+        plan, summary = _paced(read, params)
+        pacing.update(summary)
+        if plan["delete"]:
+            written = _codec(node, {"operation": "write_captions", "source": str(current), "output": str(output),
+                                    "track": track, "delete": plan["delete"], "add": plan["captions"], "replace": []})
+            patch["captions"] = written.get("captions", [])
+        else:
+            shutil.copyfile(str(current), output)
+            patch["captions"] = read.get("captions", [])
+        return patch
+
+    def check(readback, patch):
+        actual = _codec(node, {"operation": "inspect_captions", "source": str(readback), "track": track},
+                        "Imported caption readback failed")
+        if _caption_shape(actual.get("captions", [])) != _caption_shape(patch.get("captions", [])):
+            raise RuntimeError("Resolve did not retain the requested caption text or word timing")
+        if restyle:
+            kept = _codec(node, {"operation": "inspect", "source": str(readback), "track": track},
+                          "Imported preset readback failed")
+            if kept.get("templateId") != patch["style"]["templateId"] or kept.get("inputs") != patch["style"]["after"]:
+                raise RuntimeError("Resolve did not retain the requested subtitle controls")
+
+    verified = ["track_counts", "item_names", "item_bounds", "media_ids", "caption_text", "caption_bounds", "word_timing"]
+    result = _revise(resolve, project, timeline, params, safe_dir, dry_run=dry_run, build=build, check=check,
+                     edited_track=track, report={
+                         "verification": "resolve_reexport_caption_and_preset_readback_and_live_edit_inventory",
+                         "verified_components": verified + (["subtitle_preset_controls"] if restyle else []),
+                         "unverified_components": ["markers", "grades", "fusion_compositions", "audio_content"]})
+    result = _keep_style(params, result, preset, inputs) if restyle else result
+    return {**result, "pacing": pacing, "transcribed": transcribed, "style": params.get("style")}

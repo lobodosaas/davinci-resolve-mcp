@@ -58,6 +58,8 @@ from src.utils.subtitle_live import set_subtitle_preset as _set_live_subtitle_pr
 from src.utils.subtitle_live import list_captions_live as _list_live_captions
 from src.utils.subtitle_live import write_captions_live as _write_live_captions
 from src.utils.subtitle_live import pace_captions_live as _pace_live_captions
+from src.utils.subtitle_live import caption_live as _caption_live
+from src.utils import caption_styles as _caption_styles
 from src.utils.title_library import list_title_presets as _list_installed_title_presets
 from src.utils.title_controls import title_text_targets as _title_text_targets
 from src.utils.title_controls import title_text_keys as _title_text_keys
@@ -29932,7 +29934,7 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         These are long ops: background=true returns a job_id immediately; poll
         resolve_control(action="job_status", params={"job_id": ...}).
       list_title_presets(templates_archive?) -> installed native titles/subtitle presets (inventory, not live acceptance).
-      set_subtitle_preset(track?, inputs?, preset?, preset_reference?, reference_track?, revision_name?, dry_run?, templates_archive?)
+      set_subtitle_preset(track?, style?, save_style?, inputs?, preset?, preset_reference?, reference_track?, revision_name?, dry_run?, templates_archive?)
         Apply an installed subtitle preset and common literal font/style, size,
         position and text RGBA controls with Resolve kept open. Word Highlight
         also supports mapped highlight/outline colours and thickness, its drop
@@ -29951,7 +29953,9 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         disambiguate duplicate names. Unknown/connected controls are refused.
         Gradient/image text colour changes require explicit inputs.textFillMode="solid";
         dormant RGB writes otherwise refuse rather than falsely claim visible edits.
-        Omit preset to adjust the current effect.
+        Omit preset to adjust the current effect. style="name" (list_caption_styles)
+        fills preset and inputs; explicit inputs win key by key. save_style="name"
+        keeps the preset and inputs this call applied, once Resolve retained them.
         preset_reference accepts an alternate native DRT. Readback/inventory are
         verified for track counts, item names/bounds, media IDs and preset controls.
         Markers, grades, other Fusion comps and audio content are not verified;
@@ -29984,7 +29988,27 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         unmatched_emphasis. Without emphasis the usual spoken-word highlight is kept.
         The highlight colour comes from set_subtitle_preset (highlightRed/Green/Blue);
         with emphasis it must differ from the text colour. Word Highlight only.
+        A caption too short to read, or a lone emphasised connective ("de"), joins the
+        caption it touches (the next one first) when max_words allows it; one that
+        cannot join comes back in short_captions.
         Run create_subtitles first. Same revision/verification as write_captions_live.
+      caption_live(style?, emphasis?, fixes?, settings?, position?, inputs?, preset?, save_style?, max_words?=2,
+                   min_seconds?=0.17, wait_seconds?=180, track?, revision_name?, dry_run?, background?)
+        -> revision result + pacing{...} + transcribed + style
+        THE one call for captions. No subtitle track yet: starts create_subtitles with
+        settings (pass {"language": "portuguese"} etc.) and waits until the captions
+        stop arriving. Then applies the named style and paces the captions with your
+        emphasis, both in ONE revision that Resolve re-exports for readback.
+        style: a name from list_caption_styles; inputs/position/preset override it.
+        Emphasis needs the transcript: call once without emphasis (or list_captions_live
+        after create_subtitles), read the text, then call again on the SAME original
+        timeline with emphasis. Bundled presets only (Word Highlight, Lollipop); for an
+        installed preset run set_subtitle_preset first. dry_run needs an existing track.
+        save_style="name" keeps the look this call applied, once Resolve retained it.
+      list_caption_styles() -> {styles:{name:{preset?, inputs, built_in}}, saved_in}
+        Built-in styles plus the ones kept with save_style (set_subtitle_preset or
+        caption_live) in ~/.config/davinci-resolve-mcp/caption-styles.json, for every
+        project. Both actions accept one as style="name".
       detect_scene_cuts(background?) -> {success | job_id}
       analyze_dolby_vision(clip_ids?, analysis_type?, background?) -> {success | job_id}
       grab_still() -> {success}
@@ -29995,6 +30019,11 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         try:
             return _list_installed_title_presets(p.get("templates_archive"))
         except (OSError, ValueError) as exc:
+            return _err(str(exc))
+    if action == "list_caption_styles":
+        try:
+            return {"styles": _caption_styles.load(), "saved_in": str(_caption_styles.USER_STYLES)}
+        except ValueError as exc:
             return _err(str(exc))
     proj, tl, err = _get_tl()
     if err:
@@ -30016,6 +30045,11 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "pace_captions_live":
         return _pace_live_captions(get_resolve(), proj, tl,
                                    {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}, _resolve_safe_dir)
+    elif action == "caption_live":
+        checked = {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}
+        return _run_maybe_background("timeline_ai.caption_live", p, lambda: _caption_live(
+            get_resolve(), proj, tl, checked, _resolve_safe_dir,
+            transcribe=lambda: _safe_create_subtitles(tl, {"settings": p.get("settings")})))
     elif action == "detect_scene_cuts":
         return _run_maybe_background(
             "timeline_ai.detect_scene_cuts", p, lambda: {"success": bool(tl.DetectSceneCuts())}
@@ -30040,7 +30074,7 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "grab_all_stills":
         stills = tl.GrabAllStills(p.get("source", 1))
         return {"count": len(stills) if stills else 0}
-    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","pace_captions_live","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
+    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","pace_captions_live","caption_live","list_caption_styles","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

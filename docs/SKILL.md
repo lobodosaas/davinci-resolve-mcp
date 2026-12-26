@@ -468,6 +468,13 @@ Operating rules an agent must know:
   next edit. Resolve's re-export must keep the text, bounds and word frames,
   or the original stays selected. Adding to an empty track needs an existing
   caption as a template; per-caption Fusion compositions are refused.
+- **Captions in one call**: `timeline_ai.caption_live(style?, emphasis?, fixes?,
+  settings?, position?, save_style?)` transcribes when the timeline has no
+  subtitle track, waits for the captions, then applies the named style and the
+  one-or-two-word pacing with emphasis as ONE verified revision. Styles come
+  from `list_caption_styles` (`bold-yellow` is built in); `save_style` on
+  `caption_live` or `set_subtitle_preset` keeps a look under a name for every
+  project. Prefer it to the separate calls below.
 - **One or two words at a time**: `timeline_ai.pace_captions_live(max_words?=2,
   min_seconds?=0.17, fixes?)` splits every caption on the track in one call.
   Each word gets its own caption unless that caption would last under
@@ -476,7 +483,9 @@ Operating rules an agent must know:
   word times cannot be used. `fixes` is a `{wrong: right}` map applied to
   caption text first. `emphasis` is the list of words or phrases the caller
   picks to show in the highlight colour; every other word stays in the text
-  colour (Word Highlight only; see the guide for the measured rule). `dry_run`
+  colour (Word Highlight only; see the guide for the measured rule). A caption
+  too short to read, or a lone emphasised connective, joins the caption it
+  touches. `dry_run`
   returns the plan without writing. It writes through `write_captions_live`, so
   the result is a new selected revision with the same verification.
 - **Offline subtitle DB edits**: `project_db` `list_captions` / `write_captions` /
@@ -1992,8 +2001,8 @@ against it, and image content fails that validation.
 
 Key actions: `create_subtitles(settings?)` (human-readable settings resolved to
 `SUBTITLE_*`/`AUTO_CAPTION_*` enums + read-back verified — see
-`subtitle_generation_probe`), `list_captions_live`, `write_captions_live`,
-`pace_captions_live`,
+`subtitle_generation_probe`), `caption_live`, `list_caption_styles`,
+`list_captions_live`, `write_captions_live`, `pace_captions_live`,
 `detect_scene_cuts`,
 `grab_still`, `grab_all_stills(source?)`, `analyze_dolby_vision`
 
