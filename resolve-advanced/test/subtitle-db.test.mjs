@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { BuiltinSqlite, loadSqlite, openGuarded, requireResolveQuit, snapshotBackup } from '../server/db-patch.mjs';
 import { projectDbTool } from '../server/tools/project_db.mjs';
 const require = createRequire(import.meta.url);
-const { field, decodeCaption, encodeCaption, checkCaptions } = require('../vendor/drp-format/subtitle-captions.js');
+const { field, parse, decodeCaption, encodeCaption, checkCaptions } = require('../vendor/drp-format/subtitle-captions.js');
 const { wrapEffectFilters, unwrapEffectFilters } = require('../vendor/drp-format/subtitle-style.js');
 const { decodePreset, setPresetInputs, TEMPLATE } = require('../vendor/drp-format/subtitle-preset.js');
 import { subtitleSchemas } from '../server/subtitle-db.mjs';
@@ -229,9 +229,33 @@ test('caption edits refuse wrong track IDs, conflict, gaps and quantised zero-le
   ]) await assert.rejects(() => call(db, 'write_captions', { ...args, iConfirmProjectClosed: true }));
   assert.deepEqual(fs.readFileSync(db), bytes);
 });
-test('non-30fps timing converts through 60Hz ticks without introducing gaps', async (t) => {
+test('word ticks are two per timeline frame at every rate, as Resolve stores them', () => {
+  // Raw f15/f16 values read from Resolve's own auto captions on Studio 21.1.1.10:
+  //   24 fps project and timeline: caption at frame 86407, first word f15 172814, f16 172824.
+  //   59.94 fps timeline in a 30 fps project: caption at frame 216015, first word f15 432028.
+  const blob = (start, end, anchor) => wrapEffectFilters(field(1, Buffer.concat([
+    field(14, Buffer.from(' 1,')), field(15, start), field(16, end), field(21, anchor)])));
+  const at24 = decodeCaption(blob(172814, 172824, 86407), { start: 86407, end: 86421, fps: 24 });
+  assert.equal(at24.words[0].start, 86407); assert.equal(at24.words[0].end, 86412);
+  const at5994 = decodeCaption(blob(432028, 432056, 216015), { start: 216015, end: 216030, fps: 59.94 });
+  assert.equal(at5994.words[0].start, 216014); assert.equal(at5994.words[0].end, 216028);
+  for (const fps of [24, 30, 59.94]) {
+    const out = encodeCaption(blob(0, 0, 0), cue('Salve', 216014, 216028), fps);
+    const inner = parse(parse(unwrapEffectFilters(out).protobuf).find((r) => r.field === 1).bytes);
+    assert.equal(Number(inner.find((r) => r.field === 15).value), 432028);
+    assert.equal(Number(inner.find((r) => r.field === 16).value), 432056);
+  }
+});
+test('QC boundary tolerance is half a tick, a quarter frame, at every rate', () => {
+  const caption = (offset) => ({ id: 'x', text: 'One', start: 100, end: 110, words: [{ text: 'One', start: 100 + offset, end: 110 }] });
+  for (const fps of [24, 30, 59.94]) {
+    assert.equal(checkCaptions([caption(0.25)], { fps }).ok, true);
+    assert.deepEqual(checkCaptions([caption(0.3)], { fps }).issues.map((r) => r.code), ['word_gap']);
+  }
+});
+test('non-30fps timing converts through half-frame ticks without introducing gaps', async (t) => {
   quit(t);
-  for (const fps of [24, 25, 30000 / 1001]) {
+  for (const fps of [24, 25, 30000 / 1001, 59.94]) {
     const db = fixture(t, { fps });
     const c = { text: 'One two', start: 101, end: 115, words: [{ text: 'One', start: 101, end: 108 }, { text: 'two', start: 108, end: 115 }] };
     const r = await call(db, 'write_captions', { replace: [{ id: 'a', ...c }], iConfirmProjectClosed: true });

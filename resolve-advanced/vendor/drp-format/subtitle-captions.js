@@ -1,8 +1,12 @@
 /** Resolve 21 caption FieldsBlob codec. Times exposed in timeline frames;
- * f15/16 and f19/20 store 60 ticks/second; f21 is the original frame anchor.
+ * f15/16 and f19/20 store two ticks per timeline frame at every frame rate
+ * (measured at 24, 30 and 59.94 fps); f21 is the original frame anchor.
+ * The fps arguments are kept for callers; the tick conversion does not use them.
  * Unknown protobuf fields survive byte-for-byte. No source media is touched.
  */
 const { unwrapEffectFilters, wrapEffectFilters } = require('./subtitle-style.js');
+
+const TICKS_PER_FRAME = 2;
 
 function varint(value) {
   let n = BigInt(value);
@@ -70,8 +74,8 @@ function decodeCaption(blob, { name = '', start, end, fps }) {
     });
     const starts = times(startField), ends = times(endField);
     return { strings, starts, ends, words: strings.map((text, i) => ({ text: text.trimStart(),
-      start: starts[i] == null ? null : starts[i] * fps / 60 + start - anchor,
-      end: ends[i] == null ? null : ends[i] * fps / 60 + start - anchor })) };
+      start: starts[i] == null ? null : starts[i] / TICKS_PER_FRAME + start - anchor,
+      end: ends[i] == null ? null : ends[i] / TICKS_PER_FRAME + start - anchor })) };
   };
   const current = readWords(14, 15, 16), original = readWords(18, 19, 20);
   const issues = [];
@@ -86,8 +90,8 @@ function encodeCaption(blob, caption, fps, { fresh = false } = {}) {
   const replaced = new Set([14, 15, 16, 21, ...(fresh ? [18, 19, 20] : [])]);
   const parts = inner.filter((r) => !replaced.has(r.field)).map((r) => r.raw);
   for (const w of caption.words) parts.push(field(14, Buffer.from(` ${w.text}`, 'utf8')));
-  for (const w of caption.words) parts.push(field(15, Math.round(w.start * 60 / fps)));
-  for (const w of caption.words) parts.push(field(16, Math.round(w.end * 60 / fps)));
+  for (const w of caption.words) parts.push(field(15, Math.round(w.start * TICKS_PER_FRAME)));
+  for (const w of caption.words) parts.push(field(16, Math.round(w.end * TICKS_PER_FRAME)));
   parts.push(field(21, caption.start));
   return wrapEffectFilters(Buffer.concat(outer.map((r) => r === entry ? field(1, Buffer.concat(parts)) : r.raw)));
 }
@@ -97,7 +101,7 @@ function checkCaptions(captions, { maxCharacters = 24, fps = 30 } = {}) {
   const sorted = [...captions].sort((a, b) => a.start - b.start);
   for (let i = 0; i < sorted.length; i++) {
     const c = sorted[i], add = (code, extra = {}) => issues.push({ id: c.id, code, ...extra });
-    const boundaryTolerance = fps / 120 + epsilon; // nearest 60 Hz tick
+    const boundaryTolerance = 0.5 / TICKS_PER_FRAME + epsilon; // nearest tick
     if (!(c.end > c.start)) add('invalid_caption_duration');
     if (i && c.start < sorted[i - 1].end) add('caption_overlap', { previousId: sorted[i - 1].id });
     const length = Math.max(...c.text.split(/\r?\n/).map((line) => [...line].length));
