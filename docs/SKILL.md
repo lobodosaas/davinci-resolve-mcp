@@ -2768,7 +2768,10 @@ image content; equivalent to `timeline_frame(action="capture", params={"quality"
 
 **`timeline(action="thumbnail_contact_sheet")`** — A labeled PNG sheet written to
 the analysis root. With ffmpeg on PATH each sample is the exported viewer frame
-at its own position (`frame_exact: true`). Without ffmpeg it samples the clip
+at its own position (`frame_exact: true`). `start_seconds` / `end_seconds` look
+at one stretch: `max_samples` frames spread evenly across it, and the subtitle
+captions that overlap it come back in `captions` (seconds from the timeline
+start), so one call shows what is on screen and what is said. Without ffmpeg it samples the clip
 thumbnail API above, so it is effectively one image per clip (`frame_exact:
 false`); treat that one as a shot inventory, not as frame evidence.
 

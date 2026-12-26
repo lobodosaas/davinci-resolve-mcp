@@ -109,3 +109,51 @@ class ContactSheetExactRgbTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContactSheetRangeTest(unittest.TestCase):
+    """start_seconds/end_seconds: look at one stretch, frames and captions together."""
+
+    def timeline(self, fps="30", start=86400, end=86400 + 900, cues=()):
+        tl = mock.Mock()
+        tl.GetSetting.side_effect = lambda key: fps if key == "timelineFrameRate" else None
+        tl.GetStartFrame.return_value = start
+        tl.GetEndFrame.return_value = end
+        tl.GetTrackCount.side_effect = lambda kind: 1 if kind == "subtitle" and cues else 0
+        items = []
+        for text, a, b in cues:
+            item = mock.Mock()
+            item.GetName.return_value, item.GetStart.return_value, item.GetEnd.return_value = text, start + a, start + b
+            items.append(item)
+        tl.GetItemListInTrack.return_value = items
+        return tl
+
+    def test_a_range_is_sampled_evenly_from_its_first_to_its_last_frame(self):
+        samples, err = s._timeline_contact_sheet_samples(
+            self.timeline(), {"start_seconds": 10, "end_seconds": 20, "max_samples": 4})
+        self.assertIsNone(err)
+        self.assertEqual([sample["frame"] for sample in samples], [300, 400, 499, 599])
+        self.assertEqual({sample["source"] for sample in samples}, {"range"})
+
+    def test_a_range_is_cut_to_the_timeline_and_defaults_to_its_ends(self):
+        samples, _ = s._timeline_contact_sheet_samples(self.timeline(), {"start_seconds": 29, "max_samples": 2})
+        self.assertEqual([sample["frame"] for sample in samples], [870, 899])
+        samples, _ = s._timeline_contact_sheet_samples(self.timeline(), {"end_seconds": 0.1, "max_samples": 12})
+        self.assertEqual([sample["frame"] for sample in samples], [0, 1, 2])
+
+    def test_an_empty_or_backwards_range_is_refused(self):
+        for params in ({"start_seconds": 20, "end_seconds": 10}, {"start_seconds": 31}, {"start_seconds": "x"}):
+            with self.subTest(params=params):
+                samples, err = s._timeline_contact_sheet_samples(self.timeline(), params)
+                self.assertIsNone(samples)
+                self.assertIn("error", err)
+
+    def test_explicit_frames_win_over_a_range(self):
+        samples, _ = s._timeline_contact_sheet_samples(self.timeline(), {"frames": [5], "start_seconds": 10})
+        self.assertEqual([sample["frame"] for sample in samples], [5])
+
+    def test_the_captions_in_the_range_come_back_in_seconds(self):
+        tl = self.timeline(cues=[("antes", 0, 290), ("entra", 290, 330), ("dentro", 400, 450), ("depois", 600, 700)])
+        found = s._contact_sheet_range_captions(tl, 10, 20)
+        self.assertEqual(found, [{"text": "entra", "start_seconds": 9.667, "end_seconds": 11.0},
+                                 {"text": "dentro", "start_seconds": 13.333, "end_seconds": 15.0}])

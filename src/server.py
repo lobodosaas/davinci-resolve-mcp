@@ -9088,6 +9088,44 @@ def _contact_sheet_png_bytes(samples: List[Dict[str, Any]], columns: int = 4, pa
     return width, height, _rgb_to_png_bytes(width, height, bytes(canvas))
 
 
+def _contact_sheet_has_range(p: Dict[str, Any]) -> bool:
+    return any(p.get(key) is not None for key in ("start_seconds", "end_seconds"))
+
+
+def _contact_sheet_range_frames(tl, p: Dict[str, Any]):
+    """(first, last) frames from the timeline start for start_seconds..end_seconds, or an error."""
+    fps, fps_err = _timeline_fps(tl)
+    if fps_err:
+        return None, fps_err
+    length = int(tl.GetEndFrame()) - int(tl.GetStartFrame())
+    try:
+        start = float(p.get("start_seconds") or 0)
+        end = length / fps if p.get("end_seconds") is None else float(p["end_seconds"])
+    except (TypeError, ValueError):
+        return None, _err("start_seconds and end_seconds must be numbers")
+    first, last = max(round(start * fps), 0), min(round(end * fps), length) - 1
+    if last < first:
+        return None, _err(f"No timeline frame lies between {start} s and {end} s "
+                          f"(the timeline is {length / fps:.2f} s long)")
+    return (first, last), None
+
+
+def _contact_sheet_range_captions(tl, start_seconds: float, end_seconds: float) -> List[Dict[str, Any]]:
+    """The subtitle cues that overlap the range, in seconds from the timeline start."""
+    fps, fps_err = _timeline_fps(tl)
+    if fps_err:
+        return []
+    origin = int(tl.GetStartFrame())
+    found = []
+    for cue in _timeline_transcript(tl, with_timecodes=True)["cues"]:
+        if cue.get("start") is None or cue.get("end") is None:
+            continue
+        begins, ends = (cue["start"] - origin) / fps, (cue["end"] - origin) / fps
+        if ends > start_seconds and begins < end_seconds:
+            found.append({"text": cue["text"], "start_seconds": round(begins, 3), "end_seconds": round(ends, 3)})
+    return found
+
+
 def _timeline_contact_sheet_samples(tl, p: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     max_samples = max(1, int(p.get("max_samples", p.get("maxSamples", 12))))
     frames = p.get("frames")
@@ -9099,6 +9137,15 @@ def _timeline_contact_sheet_samples(tl, p: Dict[str, Any]) -> Tuple[Optional[Lis
             frame_id = _frame_int(frame)
             if frame_id is not None:
                 samples.append({"frame": frame_id, "source": "frame"})
+    elif _contact_sheet_has_range(p):
+        span, span_err = _contact_sheet_range_frames(tl, p)
+        if span_err:
+            return None, span_err
+        first, last = span
+        count = min(max_samples, last - first + 1)
+        steps = max(count - 1, 1)
+        samples = [{"frame": first + round(index * (last - first) / steps), "source": "range"}
+                   for index in range(count)]
     else:
         markers = _timeline_marker_rows_from_snapshot(_timeline_conform_snapshot(tl, {"track_types": [], "include_markers": True}))
         for marker in markers[:max_samples]:
@@ -9300,6 +9347,12 @@ def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, 
     }
     if not exact:
         result["warnings"] = [_CONTACT_SHEET_CLIP_THUMBNAIL_WARNING]
+    if p.get("frames") is None and _contact_sheet_has_range(p):
+        fps, _ = _timeline_fps(tl)
+        (first, last), _ = _contact_sheet_range_frames(tl, p)
+        result["range"] = {"start_seconds": round(first / fps, 3), "end_seconds": round((last + 1) / fps, 3),
+                           "start_frame": first, "end_frame": last}
+        result["captions"] = _contact_sheet_range_captions(tl, first / fps, (last + 1) / fps)
     return result
 
 
@@ -28775,8 +28828,12 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         # example: action_help(name='<action_name>')
       apply_look_to_items(target_ids, cdl?|copy_from_item_id?, dry_run?) -> {success}
         # example: action_help(name='<action_name>')
-      thumbnail_contact_sheet(frames?|max_samples?, analysis_root?) -> {path, samples, frame_exact, warnings?}
+      thumbnail_contact_sheet(frames?|start_seconds?, end_seconds?|max_samples?, analysis_root?) -> {path, samples, frame_exact, range?, captions?, warnings?}
         frames are relative to the timeline start (frame 0 = first frame), like marker frameIds.
+        start_seconds/end_seconds look at ONE stretch: max_samples (default 12) frames spread
+        evenly from its first to its last frame, plus the subtitle captions that overlap it
+        (captions:[{text,start_seconds,end_seconds}], seconds from the timeline start).
+        Without frames or a range, the timeline markers are sampled.
         frame_exact=true (ffmpeg on PATH): each sample is the viewer's frame exported at
         that playhead position, the same route as timeline_frame capture, so grade, Fusion
         and titles show; the subtitle track is not included.
