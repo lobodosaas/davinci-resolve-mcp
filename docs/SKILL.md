@@ -1045,6 +1045,34 @@ explicit `record_frame` placement. Native multicam clip creation, angle
 switching, and flattening remain Resolve UI workflows; see
 `docs/guides/multicam-setup-guide.md`.
 
+**Person cut-out without clicks**: `media_pool.matte_person(path|clip_id, output?,
+overwrite?, downsample_ratio?, import_result?, allow_cpu?, dry_run?, background?)`
+runs Robust Video Matting on a video file and writes a NEW ProRes 4444 file
+whose alpha is the person (default `<source>_matte.mov` beside the source), then
+imports it. The source is only read. Put the result on a track above the new
+background; Resolve reads the alpha as Straight. Use it for a person talking to
+camera. It handles people only and keeps every person in the frame: to pick one
+person, or to cut out an object, use Magic Mask on the Color page (it needs
+clicks in the viewer and has no API to place them).
+
+- Long op: about 2 to 4 s per second of 1080x1920 video on a 4 GB RTX 3050
+  with Resolve open (10 s of video took 22 to 38 s). Pass `background=true` and
+  poll `resolve_control(action="job_status")` for anything longer than a few seconds.
+- It needs the model file `rvm_resnet50_fp16.onnx` (54 MB, RVM release v1.0.0)
+  at `DAVINCI_RESOLVE_RVM_MODEL` or
+  `~/.local/share/davinci-resolve-mcp/models/`, and `onnxruntime-gpu` in the
+  server's environment (or `DAVINCI_RESOLVE_RVM_PYTHON` pointing at an
+  interpreter that has it). Both are optional installs; the action names what
+  is missing.
+- The model ran in about 360 MiB of GPU memory beside an open Resolve.
+- An existing output is never replaced unless `overwrite=true`. If that file is
+  already in the Media Pool, Resolve kept showing the OLD frames after the
+  overwrite (measured); write to a new name instead.
+- Frames pass through 8-bit RGB, so a 10-bit source loses depth in the cut-out.
+  Colours match the source as Resolve shows it, except red, which the model
+  returns about one 8-bit level lower.
+- The output is large: about 65 MB per second at 1080x1920.
+
 Note: `folder path` arguments use slash notation like `"Master/SubFolder"`.
 `"Master"` or `"/"` refers to the root folder.
 
