@@ -27,8 +27,10 @@ import argparse
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -262,8 +264,35 @@ def _read_frames(pipe, width: int, height: int) -> Iterator[np.ndarray]:
         yield np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 3)
 
 
+def temp_output(out_path: Path) -> Path:
+    """A new, empty file beside ``out_path`` for ffmpeg to write the cut-out into.
+
+    The name is unique and the file is created here, so nothing that already
+    exists is written over or removed if the run fails.
+    """
+    fd, name = tempfile.mkstemp(prefix=out_path.stem + ".", suffix=out_path.suffix,
+                                dir=str(out_path.parent))
+    os.close(fd)
+    umask = os.umask(0)
+    os.umask(umask)
+    os.chmod(name, 0o666 & ~umask)  # mkstemp makes it private; the result is an ordinary file
+    return Path(name)
+
+
+def publish(temp: Path, out_path: Path, overwrite: bool) -> None:
+    """Move the finished file to ``out_path``; an existing one needs ``overwrite``."""
+    if out_path.exists() and not overwrite:
+        raise MatteError(f"output already exists: {out_path}")
+    os.replace(temp, out_path)
+
+
+def _tail(log) -> str:
+    log.seek(0)
+    return log.read().decode(errors="replace").strip()[-300:]
+
+
 def run(source: str, output: str, model: str, ratio: Optional[float] = None,
-        allow_cpu: bool = False) -> Dict[str, Any]:
+        allow_cpu: bool = False, overwrite: bool = False) -> Dict[str, Any]:
     """Cut the person out of ``source`` into ``output`` (ProRes 4444 with alpha)."""
     import onnxruntime as ort
 
@@ -290,12 +319,16 @@ def run(source: str, output: str, model: str, ratio: Optional[float] = None,
         return out
 
     out_path = Path(output)
-    partial = out_path.with_name(out_path.stem + ".partial" + out_path.suffix)
+    if out_path.exists() and not overwrite:
+        raise MatteError(f"output already exists: {out_path}")
+    partial = temp_output(out_path)
+    # ffmpeg's messages go to files: an unread pipe fills up and stalls the run.
+    decoder_log, encoder_log = tempfile.TemporaryFile(), tempfile.TemporaryFile()
     decoder = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-i", source, "-map", "0:v:0",
          "-vf", f"scale=in_color_matrix={matrix}:flags={_SWS_FLAGS},format=rgb24",
          "-f", "rawvideo", "-"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=decoder_log,
     )
     # The tags go on the frames (setparams): tags given only as encoder options
     # were dropped from the file for primaries and transfer.
@@ -310,7 +343,7 @@ def run(source: str, output: str, model: str, ratio: Optional[float] = None,
          "-vf", f"scale=out_color_matrix={matrix}:out_range=tv:flags={_SWS_FLAGS},"
                 f"format=yuva444p10le,{tags}",
          "-c:v", "prores_ks", "-profile:v", "4444", str(partial)],
-        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE, stderr=encoder_log,
     )
 
     frames = 0
@@ -324,23 +357,23 @@ def run(source: str, output: str, model: str, ratio: Optional[float] = None,
         encoder.stdin.close()
         encoder_code, decoder_code = encoder.wait(), decoder.wait()
         if decoder_code != 0:
-            raise MatteError("ffmpeg could not decode the source: "
-                             + decoder.stderr.read().decode(errors="replace").strip()[-300:])
+            raise MatteError("ffmpeg could not decode the source: " + _tail(decoder_log))
         if encoder_code != 0:
-            raise MatteError("ffmpeg could not write the cut-out: "
-                             + encoder.stderr.read().decode(errors="replace").strip()[-300:])
+            raise MatteError("ffmpeg could not write the cut-out: " + _tail(encoder_log))
         if frames == 0:
             raise MatteError("the source has no video frames")
-        os.replace(partial, out_path)
+        publish(partial, out_path, overwrite)
     except BrokenPipeError as exc:
-        raise MatteError("ffmpeg stopped while writing the cut-out: "
-                         + encoder.stderr.read().decode(errors="replace").strip()[-300:]) from exc
+        encoder.wait()
+        raise MatteError("ffmpeg stopped while writing the cut-out: " + _tail(encoder_log)) from exc
     finally:
         for proc in (decoder, encoder):
             if proc.poll() is None:
                 proc.kill()
         if partial.exists():
             partial.unlink()
+        decoder_log.close()
+        encoder_log.close()
 
     return {
         "output": str(out_path),
@@ -363,9 +396,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--ratio", type=float, default=None)
     parser.add_argument("--allow-cpu", action="store_true")
+    parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
     try:
-        result = run(args.input, args.output, args.model, args.ratio, args.allow_cpu)
+        result = run(args.input, args.output, args.model, args.ratio, args.allow_cpu,
+                     args.overwrite)
     except MatteError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1
@@ -376,7 +411,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 # ── server side ───────────────────────────────────────────────────────────────
 
 def worker_command(source: str, output: str, model: str, ratio: Optional[float],
-                   allow_cpu: bool = False) -> List[str]:
+                   allow_cpu: bool = False, overwrite: bool = False) -> List[str]:
     python = os.environ.get(PYTHON_ENV) or sys.executable
     # -I: the worker must not pick up modules from this directory or PYTHONPATH.
     cmd = [python, "-I", str(Path(__file__).resolve()),
@@ -385,15 +420,43 @@ def worker_command(source: str, output: str, model: str, ratio: Optional[float],
         cmd += ["--ratio", str(ratio)]
     if allow_cpu:
         cmd.append("--allow-cpu")
+    if overwrite:
+        cmd.append("--overwrite")
     return cmd
 
 
+# A stuck decoder or GPU driver must not hold the tool call forever.
+DEFAULT_TIMEOUT_SECONDS = 3600.0
+
+
+def _kill_group(proc) -> None:
+    """Stop the worker and the ffmpeg processes it started."""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+
+
 def run_worker(source: str, output: str, model: str, ratio: Optional[float],
-               allow_cpu: bool = False) -> Dict[str, Any]:
+               allow_cpu: bool = False, overwrite: bool = False,
+               timeout: Optional[float] = DEFAULT_TIMEOUT_SECONDS) -> Dict[str, Any]:
     """Run the cut-out in the worker interpreter and return its result."""
-    done = subprocess.run(worker_command(source, output, model, ratio, allow_cpu),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          stdin=subprocess.DEVNULL)
+    proc = subprocess.Popen(
+        worker_command(source, output, model, ratio, allow_cpu, overwrite),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        start_new_session=hasattr(os, "killpg"),  # own group, so the timeout reaches ffmpeg too
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        proc.communicate()
+        raise MatteError(f"the cut-out did not finish in {timeout:.0f} s and was stopped")
+    done = argparse.Namespace(returncode=proc.returncode, stdout=stdout, stderr=stderr)
     lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
     payload: Dict[str, Any] = {}
     if lines:

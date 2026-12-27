@@ -305,6 +305,9 @@ class RiskClassificationHook(LifecycleHook):
         # it HIGH on its name alone, which would make safe mode block a create.
         ("folder", "remove_motion_blur"),
         ("media_pool_item", "remove_motion_blur"),
+        # Person cut-out: renders NEW media beside the source and imports it.
+        # An existing output is refused unless overwrite is passed.
+        ("media_pool", "matte_person"),
         # Additive edits that place content into an existing timeline. Nothing
         # is deleted (`overwrite_range`, which does delete, is HIGH), but the
         # timeline is no longer what it was.

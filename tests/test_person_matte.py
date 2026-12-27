@@ -188,22 +188,85 @@ class WorkerCommandTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--ratio") + 1], "0.4")
         self.assertNotIn("--allow-cpu", cmd)
 
+    def test_overwrite_is_passed_on_only_when_asked(self):
+        cmd = pm.worker_command("/in.mov", "/out.mov", "/m.onnx", None, overwrite=True)
+        self.assertIn("--overwrite", cmd)
+        self.assertNotIn("--ratio", cmd)
+
+    @staticmethod
+    def _worker(returncode, stdout="", stderr=""):
+        proc = mock.Mock(returncode=returncode, pid=4242)
+        proc.communicate.return_value = (stdout, stderr)
+        return proc
+
+    def test_worker_result_is_returned(self):
+        proc = self._worker(0, json.dumps({"output": "/out.mov", "frames": 3}) + "\n")
+        with mock.patch.object(pm.subprocess, "Popen", return_value=proc) as popen:
+            res = pm.run_worker("/in.mov", "/out.mov", "/m.onnx", 0.4)
+        self.assertEqual(res["frames"], 3)
+        self.assertIs(popen.call_args.kwargs["stdin"], pm.subprocess.DEVNULL)
+
     def test_worker_error_is_raised_with_its_message(self):
-        done = mock.Mock(returncode=1, stdout=json.dumps({"error": "no GPU provider"}) + "\n",
-                         stderr="")
-        with mock.patch.object(pm.subprocess, "run", return_value=done):
+        proc = self._worker(1, json.dumps({"error": "no GPU provider"}) + "\n")
+        with mock.patch.object(pm.subprocess, "Popen", return_value=proc):
             with self.assertRaises(pm.MatteError) as ctx:
                 pm.run_worker("/in.mov", "/out.mov", "/m.onnx", 0.4)
         self.assertIn("no GPU provider", str(ctx.exception))
 
     def test_missing_runtime_names_the_fix(self):
-        done = mock.Mock(returncode=1, stdout="",
-                         stderr="ModuleNotFoundError: No module named 'onnxruntime'")
-        with mock.patch.object(pm.subprocess, "run", return_value=done):
+        proc = self._worker(1, stderr="ModuleNotFoundError: No module named 'onnxruntime'")
+        with mock.patch.object(pm.subprocess, "Popen", return_value=proc):
             with self.assertRaises(pm.MatteError) as ctx:
                 pm.run_worker("/in.mov", "/out.mov", "/m.onnx", 0.4)
         self.assertIn("onnxruntime-gpu", str(ctx.exception))
         self.assertIn(pm.PYTHON_ENV, str(ctx.exception))
+
+    def test_a_worker_that_never_ends_is_stopped_with_its_children(self):
+        proc = mock.Mock(returncode=-9, pid=4242)
+        proc.communicate.side_effect = [pm.subprocess.TimeoutExpired("worker", 5), ("", "")]
+        with mock.patch.object(pm.subprocess, "Popen", return_value=proc), \
+             mock.patch.object(pm.os, "killpg", create=True) as killpg:
+            with self.assertRaises(pm.MatteError) as ctx:
+                pm.run_worker("/in.mov", "/out.mov", "/m.onnx", 0.4, timeout=5)
+        killpg.assert_called_once_with(4242, pm.signal.SIGKILL)
+        self.assertIn("5 s", str(ctx.exception))
+
+
+class OutputFileTest(unittest.TestCase):
+    """The run writes to a file it created and never removes one it did not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.out = self.dir / "fala_matte.mov"
+
+    def test_temp_file_is_new_beside_the_output_and_keeps_the_extension(self):
+        other = self.dir / "fala_matte.partial.mov"
+        other.write_bytes(b"someone else's file")
+        first, second = pm.temp_output(self.out), pm.temp_output(self.out)
+        self.assertEqual(first.parent, self.dir)
+        self.assertEqual(first.suffix, ".mov")
+        self.assertNotEqual(first, second)
+        self.assertNotIn(other, (first, second))
+        self.assertTrue(first.exists())
+        self.assertEqual(other.read_bytes(), b"someone else's file")
+
+    def test_publish_refuses_an_existing_output(self):
+        self.out.write_bytes(b"older work")
+        temp = pm.temp_output(self.out)
+        temp.write_bytes(b"matte")
+        with self.assertRaises(pm.MatteError):
+            pm.publish(temp, self.out, overwrite=False)
+        self.assertEqual(self.out.read_bytes(), b"older work")
+
+    def test_publish_replaces_when_asked(self):
+        self.out.write_bytes(b"older work")
+        temp = pm.temp_output(self.out)
+        temp.write_bytes(b"matte")
+        pm.publish(temp, self.out, overwrite=True)
+        self.assertEqual(self.out.read_bytes(), b"matte")
+        self.assertFalse(temp.exists())
 
 
 # ── the action ────────────────────────────────────────────────────────────────
@@ -258,8 +321,10 @@ class MattePersonActionTest(unittest.TestCase):
         self.model.write_bytes(b"model")
         self.runs = []
 
-    def _fake_worker(self, source, output, model, ratio, allow_cpu=False):
+    def _fake_worker(self, source, output, model, ratio, allow_cpu=False, overwrite=False,
+                     timeout=None):
         self.runs.append((source, output, model, ratio))
+        self.worker_kwargs = {"overwrite": overwrite, "timeout": timeout}
         Path(output).write_bytes(b"matte")
         return {"frames": 300, "width": 1080, "height": 1920, "fps": "30/1",
                 "seconds": 20.0, "provider": "CUDAExecutionProvider",
@@ -317,6 +382,15 @@ class MattePersonActionTest(unittest.TestCase):
         res, _ = self._call({"path": str(self.src), "overwrite": True})
         self.assertTrue(res.get("success"), res)
         self.assertEqual(out.read_bytes(), b"matte")
+        self.assertTrue(self.worker_kwargs["overwrite"])
+
+    def test_worker_gets_a_time_limit(self):
+        self._call({"path": str(self.src)})
+        self.assertEqual(self.worker_kwargs["timeout"], pm.DEFAULT_TIMEOUT_SECONDS)
+        self.assertFalse(self.worker_kwargs["overwrite"])
+        self._call({"path": str(self.src), "output": str(self.dir / "b.mov"),
+                    "timeout_seconds": 120})
+        self.assertEqual(self.worker_kwargs["timeout"], 120.0)
 
     def test_output_equal_to_the_source_is_refused(self):
         res, _ = self._call({"path": str(self.src), "output": str(self.src), "overwrite": True})

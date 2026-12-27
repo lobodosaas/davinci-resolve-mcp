@@ -17287,6 +17287,13 @@ def _matte_person(mp, p: Dict[str, Any]):
             return _err("downsample_ratio must be a number", category="invalid_input")
         if not 0 < ratio <= 1:
             return _err("downsample_ratio must be above 0 and at most 1", category="invalid_input")
+    timeout = p.get("timeout_seconds", person_matte.DEFAULT_TIMEOUT_SECONDS)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        return _err("timeout_seconds must be a number", category="invalid_input")
+    if timeout <= 0:
+        return _err("timeout_seconds must be above 0", category="invalid_input")
     import_result = _coerce_bool(p.get("import_result"), True)
     if _coerce_bool(p.get("dry_run"), False):
         return _ok(would_matte=True, source=source, output=output, model=str(model),
@@ -17294,8 +17301,12 @@ def _matte_person(mp, p: Dict[str, Any]):
 
     def _work():
         try:
-            result = person_matte.run_worker(source, output, str(model), ratio,
-                                             allow_cpu=_coerce_bool(p.get("allow_cpu"), False))
+            result = person_matte.run_worker(
+                source, output, str(model), ratio,
+                allow_cpu=_coerce_bool(p.get("allow_cpu"), False),
+                overwrite=_coerce_bool(p.get("overwrite"), False),
+                timeout=timeout,
+            )
         except person_matte.MatteError as exc:
             return _err(str(exc))
         response = _ok(source=source, **result)
@@ -24605,7 +24616,7 @@ def media_pool(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str
       clear_clip_marks(clip_ids|selected, type?, dry_run?) -> {success, results}
       copy_clip_annotations(source_clip_id, target_clip_ids, include_markers?, include_flags?, include_clip_color?, dry_run?) -> {success, results}
       media_pool_boundary_report(depth?, clip_ids?, selected?) -> {capabilities, media_pool, items?}
-      matte_person(path|clip_id, output?, overwrite?, downsample_ratio?, import_result?, allow_cpu?, dry_run?, background?)
+      matte_person(path|clip_id, output?, overwrite?, downsample_ratio?, import_result?, allow_cpu?, timeout_seconds?, dry_run?, background?)
         -> {success, output, frames, width, height, fps, seconds, model_seconds, provider, clip_id?, clip_name? | job_id}
         Cut the person out of a video with Robust Video Matting: no click, no mask,
         people only. Writes a NEW ProRes 4444 file with alpha (default
@@ -24616,6 +24627,7 @@ def media_pool(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str
         returns a job_id; poll resolve_control(action="job_status").
         If the output file is already in the Media Pool, Resolve keeps showing
         its old frames after an overwrite; write to a new name.
+        Stopped after timeout_seconds (default 3600).
         Needs the model file (DAVINCI_RESOLVE_RVM_MODEL, default
         ~/.local/share/davinci-resolve-mcp/models/rvm_resnet50_fp16.onnx) and an
         interpreter with onnxruntime-gpu (the server's, or DAVINCI_RESOLVE_RVM_PYTHON).

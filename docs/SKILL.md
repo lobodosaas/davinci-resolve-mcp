@@ -1046,7 +1046,8 @@ switching, and flattening remain Resolve UI workflows; see
 `docs/guides/multicam-setup-guide.md`.
 
 **Person cut-out without clicks**: `media_pool.matte_person(path|clip_id, output?,
-overwrite?, downsample_ratio?, import_result?, allow_cpu?, dry_run?, background?)`
+overwrite?, downsample_ratio?, import_result?, allow_cpu?, timeout_seconds?, dry_run?,
+background?)`
 runs Robust Video Matting on a video file and writes a NEW ProRes 4444 file
 whose alpha is the person (default `<source>_matte.mov` beside the source), then
 imports it. The source is only read. Put the result on a track above the new
