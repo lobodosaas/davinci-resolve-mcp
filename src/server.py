@@ -17292,10 +17292,14 @@ def _matte_person(mp, p: Dict[str, Any]):
         timeout = float(timeout)
     except (TypeError, ValueError):
         return _err("timeout_seconds must be a number", category="invalid_input")
-    if timeout <= 0:
-        return _err("timeout_seconds must be above 0", category="invalid_input")
+    if not math.isfinite(timeout) or not 0 < timeout <= person_matte.MAX_TIMEOUT_SECONDS:
+        return _err(
+            "timeout_seconds must be above 0 and at most "
+            f"{person_matte.MAX_TIMEOUT_SECONDS:.0f}", category="invalid_input")
     import_result = _coerce_bool(p.get("import_result"), True)
-    if _coerce_bool(p.get("dry_run"), False):
+    # Read exactly as the destructive hook does: it treats dryRun as a dry run
+    # too, and skips the audit for one.
+    if _explicit_bool_param(p, "dry_run", "dryRun") is True:
         return _ok(would_matte=True, source=source, output=output, model=str(model),
                    would_import=import_result)
 
@@ -24627,7 +24631,7 @@ def media_pool(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str
         returns a job_id; poll resolve_control(action="job_status").
         If the output file is already in the Media Pool, Resolve keeps showing
         its old frames after an overwrite; write to a new name.
-        Stopped after timeout_seconds (default 3600).
+        Stopped after timeout_seconds (default 3600, at most 86400).
         Needs the model file (DAVINCI_RESOLVE_RVM_MODEL, default
         ~/.local/share/davinci-resolve-mcp/models/rvm_resnet50_fp16.onnx) and an
         interpreter with onnxruntime-gpu (the server's, or DAVINCI_RESOLVE_RVM_PYTHON).

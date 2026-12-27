@@ -231,6 +231,16 @@ class WorkerCommandTest(unittest.TestCase):
         killpg.assert_called_once_with(4242, pm.signal.SIGKILL)
         self.assertIn("5 s", str(ctx.exception))
 
+    def test_an_interrupted_wait_stops_the_worker_too(self):
+        proc = mock.Mock(returncode=-9, pid=4242)
+        proc.communicate.side_effect = KeyboardInterrupt()
+        with mock.patch.object(pm.subprocess, "Popen", return_value=proc), \
+             mock.patch.object(pm.os, "killpg", create=True) as killpg:
+            with self.assertRaises(KeyboardInterrupt):
+                pm.run_worker("/in.mov", "/out.mov", "/m.onnx", 0.4)
+        killpg.assert_called_once_with(4242, pm.signal.SIGKILL)
+        proc.wait.assert_called_once()
+
 
 class OutputFileTest(unittest.TestCase):
     """The run writes to a file it created and never removes one it did not."""
@@ -417,6 +427,21 @@ class MattePersonActionTest(unittest.TestCase):
         self.assertEqual(res["output"], str(self.dir / "fala_matte.mov"))
         self.assertEqual(self.runs, [])
         self.assertEqual(mp.imported, [])
+
+    def test_camel_case_dry_run_starts_nothing_either(self):
+        # The hook reads dryRun as a dry run and skips the audit for it; the
+        # handler must not then run for real.
+        res, mp = self._call({"path": str(self.src), "dryRun": True})
+        self.assertTrue(res.get("success"), res)
+        self.assertTrue(res["would_matte"])
+        self.assertEqual(self.runs, [])
+        self.assertEqual(mp.imported, [])
+
+    def test_time_limit_must_be_finite_and_bounded(self):
+        for bad in ("inf", "nan", 0, -5, pm.MAX_TIMEOUT_SECONDS + 1, "abc"):
+            res, _ = self._call({"path": str(self.src), "timeout_seconds": bad})
+            self.assertIn("error", res, bad)
+        self.assertEqual(self.runs, [])
 
     def test_path_or_clip_id_is_required(self):
         res, _ = self._call({})

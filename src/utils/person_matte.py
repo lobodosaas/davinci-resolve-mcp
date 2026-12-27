@@ -427,6 +427,7 @@ def worker_command(source: str, output: str, model: str, ratio: Optional[float],
 
 # A stuck decoder or GPU driver must not hold the tool call forever.
 DEFAULT_TIMEOUT_SECONDS = 3600.0
+MAX_TIMEOUT_SECONDS = 86400.0
 
 
 def _kill_group(proc) -> None:
@@ -456,6 +457,11 @@ def run_worker(source: str, output: str, model: str, ratio: Optional[float],
         _kill_group(proc)
         proc.communicate()
         raise MatteError(f"the cut-out did not finish in {timeout:.0f} s and was stopped")
+    except BaseException:
+        # Interrupted while waiting: do not leave the worker and ffmpeg running.
+        _kill_group(proc)
+        proc.wait()
+        raise
     done = argparse.Namespace(returncode=proc.returncode, stdout=stdout, stderr=stderr)
     lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
     payload: Dict[str, Any] = {}
