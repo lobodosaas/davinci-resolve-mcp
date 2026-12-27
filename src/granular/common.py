@@ -465,6 +465,12 @@ def _launch_resolve():
     logger.warning("Resolve did not respond within 60s after launch")
     return False
 
+def resolve_is_running() -> Optional[bool]:
+    """Is a Resolve application already up? None when it cannot be determined."""
+    from src.utils.resolve_runtime import runtime_mode
+    return runtime_mode()["running"]
+
+
 def get_resolve():
     """Lazy connection to Resolve — connects on first tool call, auto-launches if needed."""
     global resolve
@@ -473,6 +479,20 @@ def get_resolve():
     resolve = None
     if _try_connect():
         return resolve
+    # Not connecting is not the same as nothing running: a Resolve that is still
+    # loading is up but does not answer yet, and launching here started a second
+    # application. `src/server.py` makes the same check.
+    already_running = resolve_is_running()
+    if already_running:
+        logger.error(
+            "DaVinci Resolve is already running but is not answering the scripting API, "
+            "so it will NOT be launched again. If it is still loading, retry in a few "
+            "seconds; otherwise check Preferences > General > 'External scripting using'."
+        )
+        return None
+    if already_running is None:
+        logger.warning("Could not determine whether Resolve is running; not launching it.")
+        return None
     logger.info("Resolve not running, attempting to launch automatically...")
     _launch_resolve()
     return resolve

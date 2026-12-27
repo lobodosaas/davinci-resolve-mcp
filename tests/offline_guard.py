@@ -132,7 +132,7 @@ STUB_MARKER = "__resolve_offline_guard_stub__"
 CHILD_SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "offline_child_site")
 
 #: The granular server's copies of the entry points swapped on `src.server`.
-GRANULAR_ENTRY_POINTS = ("_try_connect", "_launch_resolve", "get_resolve")
+GRANULAR_ENTRY_POINTS = ("_try_connect", "_launch_resolve", "get_resolve", "resolve_is_running")
 #: The overrides for the other files the server writes under `logs/` by default,
 #: mapped to the name each gets inside the run's temp directory. The first two
 #: are read by `src.utils.execution_trace`, the third is
@@ -480,6 +480,7 @@ def _guard_granular_server() -> None:
         "_try_connect": _offline_try_connect,
         "_launch_resolve": _blocked_launch,
         "get_resolve": _offline_get_resolve,
+        "resolve_is_running": _offline_resolve_is_running,
     }
     rebound = []
     for name in GRANULAR_ENTRY_POINTS:
