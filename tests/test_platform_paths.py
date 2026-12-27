@@ -27,6 +27,17 @@ def _env_without_overrides():
 
 
 class ResolvePathEnvOverrideTest(unittest.TestCase):
+    def setUp(self):
+        # These tests are about the env vars against the built-in default. When
+        # the default path is absent, get_resolve_paths() goes looking for a real
+        # install, starting with the running Resolve. On a Linux or Windows
+        # machine with Resolve open that lookup answers with the real library and
+        # the macOS default below is never returned. Discovery has its own tests
+        # (test_scripting_lib_discovery.py).
+        no_install = patch.object(platform_utils, "discover_scripting_lib", return_value=None)
+        no_install.start()
+        self.addCleanup(no_install.stop)
+
     def test_defaults_used_when_env_unset(self):
         with patch.object(platform_utils, "get_platform", return_value="darwin"), \
                 patch.dict(os.environ, _env_without_overrides(), clear=True):
