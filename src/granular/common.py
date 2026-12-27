@@ -421,24 +421,30 @@ def _try_connect():
         return None
 
 def _launch_resolve():
-    """Launch DaVinci Resolve and wait for it to become available."""
+    """Launch DaVinci Resolve and wait for it to become available.
+
+    Resolve does not get this process's stdout: it and its fuscript child keep
+    it open for as long as they run, and here that descriptor is the JSON-RPC
+    channel to the client. stderr is left alone; Resolve points it at its own
+    log on startup.
+    """
     sys_name = platform.system().lower()
     if sys_name == "darwin":
         from src.utils.resolve_runtime import MACOS_RESOLVE_APPS
         app_path = next((p for p in MACOS_RESOLVE_APPS if os.path.exists(p)), None)
         if not app_path:
             return False
-        subprocess.Popen(["open", app_path], stdin=subprocess.DEVNULL)
+        subprocess.Popen(["open", app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     elif sys_name == "windows":
         app_path = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"
         if not os.path.exists(app_path):
             return False
-        subprocess.Popen([app_path], stdin=subprocess.DEVNULL)
+        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     elif sys_name == "linux":
         app_path = "/opt/resolve/bin/resolve"
         if not os.path.exists(app_path):
             return False
-        subprocess.Popen([app_path], stdin=subprocess.DEVNULL)
+        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     else:
         return False
     logger.info("Launched DaVinci Resolve, waiting for it to respond...")

@@ -1037,7 +1037,13 @@ def _launch_resolve(headless: Optional[bool] = None):
     # Not this process's environment as-is: the server's venv on PATH makes
     # Resolve load the wrong Python and crash at startup, and on hybrid-graphics
     # Linux it must be told to draw on the NVIDIA GPU (see launch_environment).
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, env=_resolve_runtime.launch_environment())
+    # Not this process's stdout either: Resolve and its fuscript child keep it
+    # open for as long as they run. Here that descriptor is the JSON-RPC channel
+    # to the client, and for a script it is a pipe that then never closes.
+    # stderr is left alone: Resolve points it at its own log on startup, and
+    # until then it carries loader errors worth seeing.
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     env=_resolve_runtime.launch_environment())
     logger.info(
         "Launched DaVinci Resolve (%s), waiting for it to respond...",
         "headless" if headless else "with UI",
