@@ -130,6 +130,8 @@ DESTRUCTIVE_ACTIONS_BY_TOOL: Dict[str, FrozenSet[str]] = {
         "auto_sync_audio",
         "set_clip_marks",
         "clear_clip_marks",
+        # Writes a new media file and imports it; never the source.
+        "matte_person",
     }),
     "edit_engine": frozenset({
         "execute_selects",
@@ -378,6 +380,7 @@ DRY_RUN_DEFAULT_TRUE_ACTIONS: frozenset = frozenset({
 
 NATIVE_DRY_RUN_ACTIONS: frozenset = frozenset({
     ("media_pool", "clear_clip_marks"),
+    ("media_pool", "matte_person"),
     ("timeline_markers", "add"),
     ("timeline_item_color", "apply_trace_plan"),
     ("media_pool", "set_clip_marks"),

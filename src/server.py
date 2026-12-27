@@ -163,7 +163,7 @@ from src.utils.media_analysis import (
     summarize_reports as summarize_media_analysis_reports,
 )
 from src.utils.sync_detection import detect_sync_events_for_records as detect_media_sync_events
-from src.utils import actor_identity, background_jobs, resolve_busy
+from src.utils import actor_identity, background_jobs, person_matte, resolve_busy
 from src.utils.resolve_busy import long_resolve_op
 from src.utils.media_analysis_jobs import (
     MEDIA_EXTENSIONS,
@@ -17246,6 +17246,86 @@ def _copy_clip_annotations(root, p: Dict[str, Any]):
     return {"success": all(row.get("success") for row in results), "results": results}
 
 
+def _matte_person(mp, p: Dict[str, Any]):
+    """media_pool.matte_person: person cut-out of a video file (see person_matte)."""
+    source = p.get("path")
+    if not source and p.get("clip_id"):
+        clip = _find_clip(mp.GetRootFolder(), str(p["clip_id"]))
+        if not clip:
+            return _err(f"Clip not found: {p['clip_id']}", category="invalid_input")
+        source = clip.GetClipProperty("File Path")
+    if not source:
+        return _err("matte_person requires path or clip_id", category="invalid_input")
+    source = os.path.abspath(os.path.expanduser(str(source)))
+    if not os.path.isfile(source):
+        return _err(f"Source file not found: {source}", category="invalid_input")
+
+    if p.get("output"):
+        output = os.path.abspath(os.path.expanduser(str(p["output"])))
+    else:
+        stem, _ext = os.path.splitext(source)
+        output = stem + "_matte.mov"
+    if os.path.exists(output) and os.path.samefile(output, source):
+        return _err("output is the source file; the source is never written",
+                    category="invalid_input")
+    if os.path.exists(output) and not _coerce_bool(p.get("overwrite"), False):
+        return _err(f"Output already exists: {output}. Pass overwrite=true to replace it, "
+                    "or another output.", category="invalid_input")
+
+    model = person_matte.default_model_path()
+    if not os.path.isfile(str(model)):
+        return _err(
+            f"RVM model not found at {model}. Download {person_matte.MODEL_URL} to that "
+            f"path, or set {person_matte.MODEL_ENV}.",
+            category="invalid_input",
+        )
+    ratio = p.get("downsample_ratio")
+    if ratio is not None:
+        try:
+            ratio = float(ratio)
+        except (TypeError, ValueError):
+            return _err("downsample_ratio must be a number", category="invalid_input")
+        if not 0 < ratio <= 1:
+            return _err("downsample_ratio must be above 0 and at most 1", category="invalid_input")
+    timeout = p.get("timeout_seconds", person_matte.DEFAULT_TIMEOUT_SECONDS)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        return _err("timeout_seconds must be a number", category="invalid_input")
+    if not math.isfinite(timeout) or not 0 < timeout <= person_matte.MAX_TIMEOUT_SECONDS:
+        return _err(
+            "timeout_seconds must be above 0 and at most "
+            f"{person_matte.MAX_TIMEOUT_SECONDS:.0f}", category="invalid_input")
+    import_result = _coerce_bool(p.get("import_result"), True)
+    # Read exactly as the destructive hook does: it treats dryRun as a dry run
+    # too, and skips the audit for one.
+    if _explicit_bool_param(p, "dry_run", "dryRun") is True:
+        return _ok(would_matte=True, source=source, output=output, model=str(model),
+                   would_import=import_result)
+
+    def _work():
+        try:
+            result = person_matte.run_worker(
+                source, output, str(model), ratio,
+                allow_cpu=_coerce_bool(p.get("allow_cpu"), False),
+                overwrite=_coerce_bool(p.get("overwrite"), False),
+                timeout=timeout,
+            )
+        except person_matte.MatteError as exc:
+            return _err(str(exc))
+        response = _ok(source=source, **result)
+        if import_result:
+            imported = mp.ImportMedia([output]) or []
+            if not imported:
+                response["import_error"] = "Resolve did not import the cut-out"
+            else:
+                response["clip_id"] = imported[0].GetUniqueId()
+                response["clip_name"] = imported[0].GetName()
+        return response
+
+    return _run_maybe_background("media_pool.matte_person", p, _work)
+
+
 def _media_pool_boundary_report(mp, p: Dict[str, Any]):
     report = {
         "capabilities": _media_pool_ingest_capabilities(),
@@ -22572,7 +22652,22 @@ def project_manager(action: str, params: Optional[Dict[str, Any]] = None) -> Dic
         proj = pm.LoadProject(p["name"])
         return _ok() if proj else _err(f"Failed to load '{p['name']}'")
     elif action == "save":
-        return {"success": bool(pm.SaveProject())}
+        # SaveProject cannot succeed on the never-saved default project: with the
+        # GUI open Resolve answers with a Save-As dialog that waits for the person
+        # at the screen, and headless it never returns (api_truth). Refuse first.
+        from src.utils.project_cleanup import UNSAVED_DEFAULT_PROJECT, save_project_if_safe
+        outcome = save_project_if_safe(pm)
+        if outcome["project"] == UNSAVED_DEFAULT_PROJECT:
+            return _err(
+                f"Cannot save the never-saved default project ('{UNSAVED_DEFAULT_PROJECT}'): "
+                "it has no name, and Resolve would open a Save-As dialog and wait for it.",
+                category="invalid_input",
+                remediation=(
+                    "Name the project in Resolve (File > Save Project), or open a named one "
+                    "with project_manager(action='load', params={'name': ...}), then save."
+                ),
+            )
+        return {"success": outcome["saved"]}
     elif action == "close":
         proj = pm.GetCurrentProject()
         if not proj:
@@ -24540,6 +24635,23 @@ def media_pool(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str
       clear_clip_marks(clip_ids|selected, type?, dry_run?) -> {success, results}
       copy_clip_annotations(source_clip_id, target_clip_ids, include_markers?, include_flags?, include_clip_color?, dry_run?) -> {success, results}
       media_pool_boundary_report(depth?, clip_ids?, selected?) -> {capabilities, media_pool, items?}
+      matte_person(path|clip_id, output?, overwrite?, downsample_ratio?, import_result?, allow_cpu?, timeout_seconds?, dry_run?, background?)
+        -> {success, output, frames, width, height, fps, seconds, model_seconds, provider, clip_id?, clip_name? | job_id}
+        Cut the person out of a video with Robust Video Matting: no click, no mask,
+        people only. Writes a NEW ProRes 4444 file with alpha (default
+        <source>_matte.mov beside the source) and imports it; the source is only
+        read. Never replaces an existing file unless overwrite=true. Put the
+        result on a track above the new background.
+        Long op (about 2 to 4 s per second of 1080x1920 video): background=true
+        returns a job_id; poll resolve_control(action="job_status").
+        If the output file is already in the Media Pool, Resolve keeps showing
+        its old frames after an overwrite; write to a new name.
+        Stopped after timeout_seconds (default 3600, at most 86400).
+        Needs the model file (DAVINCI_RESOLVE_RVM_MODEL, default
+        ~/.local/share/davinci-resolve-mcp/models/rvm_resnet50_fp16.onnx) and an
+        interpreter with onnxruntime-gpu (the server's, or DAVINCI_RESOLVE_RVM_PYTHON).
+        Frames pass through 8-bit RGB. Several people: all are kept; to choose
+        one, use Magic Mask on the Color page instead.
     """
     p = _params(params)
     _, proj, mp, err = _get_mp()
@@ -24952,7 +25064,9 @@ def media_pool(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str
         return _copy_clip_annotations(root, p)
     elif action == "media_pool_boundary_report":
         return _media_pool_boundary_report(mp, p)
-    return _unknown(action, ["create_multicam_clip","get_root_folder","get_current_folder","set_current_folder","add_subfolder","delete_folders","move_folders","refresh","create_timeline","create_timeline_from_clips","import_timeline","delete_timelines","append_to_timeline","import_media","import_bounded_media","delete_clips","move_clips","relink","unlink","export_metadata","get_unique_id","create_stereo_clip","auto_sync_audio","get_selected","set_selected","get_clip_mattes","get_timeline_mattes","delete_clip_mattes","import_folder",*_MEDIA_POOL_KERNEL_ACTIONS])
+    elif action == "matte_person":
+        return _matte_person(mp, p)
+    return _unknown(action, ["matte_person","create_multicam_clip","get_root_folder","get_current_folder","set_current_folder","add_subfolder","delete_folders","move_folders","refresh","create_timeline","create_timeline_from_clips","import_timeline","delete_timelines","append_to_timeline","import_media","import_bounded_media","delete_clips","move_clips","relink","unlink","export_metadata","get_unique_id","create_stereo_clip","auto_sync_audio","get_selected","set_selected","get_clip_mattes","get_timeline_mattes","delete_clip_mattes","import_folder",*_MEDIA_POOL_KERNEL_ACTIONS])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
