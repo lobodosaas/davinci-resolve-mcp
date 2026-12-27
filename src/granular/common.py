@@ -427,24 +427,33 @@ def _launch_resolve():
     it open for as long as they run, and here that descriptor is the JSON-RPC
     channel to the client. stderr is left alone; Resolve points it at its own
     log on startup.
+
+    The environment is `launch_environment()`, as in `src/server.py`: without
+    it a hybrid-graphics Linux machine draws on the integrated GPU. Measured on
+    Studio 21.1.1.10 (AMD integrated + RTX 3050): this launch logged
+    "Initialized OpenGL 4.6 on device 'AMD Radeon Graphics'" and the process
+    ended three seconds after "Launching main loop".
     """
+    from src.utils.resolve_runtime import launch_environment
+    env = launch_environment()
     sys_name = platform.system().lower()
     if sys_name == "darwin":
         from src.utils.resolve_runtime import MACOS_RESOLVE_APPS
         app_path = next((p for p in MACOS_RESOLVE_APPS if os.path.exists(p)), None)
         if not app_path:
             return False
-        subprocess.Popen(["open", app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        subprocess.Popen(["open", app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         env=env)
     elif sys_name == "windows":
         app_path = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"
         if not os.path.exists(app_path):
             return False
-        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env=env)
     elif sys_name == "linux":
         app_path = "/opt/resolve/bin/resolve"
         if not os.path.exists(app_path):
             return False
-        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        subprocess.Popen([app_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env=env)
     else:
         return False
     logger.info("Launched DaVinci Resolve, waiting for it to respond...")
