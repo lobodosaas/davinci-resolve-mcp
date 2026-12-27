@@ -468,6 +468,13 @@ Operating rules an agent must know:
   next edit. Resolve's re-export must keep the text, bounds and word frames,
   or the original stays selected. Adding to an empty track needs an existing
   caption as a template; per-caption Fusion compositions are refused.
+- **Captions in one call**: `timeline_ai.caption_live(style?, emphasis?, fixes?,
+  settings?, position?, save_style?)` transcribes when the timeline has no
+  subtitle track, waits for the captions, then applies the named style and the
+  one-or-two-word pacing with emphasis as ONE verified revision. Styles come
+  from `list_caption_styles` (`bold-yellow` is built in); `save_style` on
+  `caption_live` or `set_subtitle_preset` keeps a look under a name for every
+  project. Prefer it to the separate calls below.
 - **One or two words at a time**: `timeline_ai.pace_captions_live(max_words?=2,
   min_seconds?=0.17, fixes?)` splits every caption on the track in one call.
   Each word gets its own caption unless that caption would last under
@@ -476,7 +483,9 @@ Operating rules an agent must know:
   word times cannot be used. `fixes` is a `{wrong: right}` map applied to
   caption text first. `emphasis` is the list of words or phrases the caller
   picks to show in the highlight colour; every other word stays in the text
-  colour (Word Highlight only; see the guide for the measured rule). `dry_run`
+  colour (Word Highlight only; see the guide for the measured rule). A caption
+  too short to read, or a lone emphasised connective, joins the caption it
+  touches. `dry_run`
   returns the plan without writing. It writes through `write_captions_live`, so
   the result is a new selected revision with the same verification.
 - **Offline subtitle DB edits**: `project_db` `list_captions` / `write_captions` /
@@ -1737,11 +1746,21 @@ Key actions:
 - `get_track_count(track_type)` — track_type: `"video"`, `"audio"`, `"subtitle"`
 - `get_transcript(with_timecodes?)` — read the subtitle track(s) as transcript
   text `{text, cue_count, has_subtitles, cues}`
-- `propose_cuts(cues?, long_pause_frames?)` — DRY-RUN: mechanically detect
-  candidate cuts (fillers, long pauses, repeats) from the transcript; proposes only
-- `apply_cuts(cuts, dry_run?, confirm_token?)` — apply a CutList as lift/ripple
-  deletes. DRY-RUN by default; applying is destructive (confirm-token gated, a
-  timeline version is archived first). Cuts apply latest-first
+- `propose_cuts(cues?, long_pause_frames? | long_pause_seconds?, pad_frames? |
+  pad_seconds?, language?, ripple?)` — DRY-RUN: mechanically detect filler-only
+  cues, repeated lines and long pauses from the subtitle transcript; read from
+  the timeline, silence before the first line and after the last one is
+  proposed too. `language` picks the filler words (`en` default, `pt`: "um" is
+  an English filler and a Portuguese word). `pad` keeps a margin of each pause
+  next to speech. `ripple:true` marks the cuts `ripple_delete`. Proposes only.
+- `apply_cuts(cuts, dry_run?, confirm_token?)` — remove each span of a CutList,
+  lift or ripple. A clip that crosses a span edge is razored there first
+  (`split_item`), so only the span goes; a failed razor fails that cut and
+  deletes nothing. Subtitles follow a ripple. Measured on Studio 21.1.1.10:
+  three pauses (head, middle, tail) out of one 634-frame clip in 15.4 s, 513
+  frames left, video, audio and captions still aligned. Before this, a 20-frame
+  pause inside that clip deleted the whole clip. DRY-RUN by default; applying
+  is confirm-token gated and archives the timeline first.
 - `add_track(track_type, sub_type?)` / `delete_track(track_type, index)`
 - `get_items(track_type, index)` — items on a track
 - `clip_where(track_type?, track_index?, name_contains?, duration_lt?, duration_gt?)` —
@@ -1992,8 +2011,8 @@ against it, and image content fails that validation.
 
 Key actions: `create_subtitles(settings?)` (human-readable settings resolved to
 `SUBTITLE_*`/`AUTO_CAPTION_*` enums + read-back verified — see
-`subtitle_generation_probe`), `list_captions_live`, `write_captions_live`,
-`pace_captions_live`,
+`subtitle_generation_probe`), `caption_live`, `list_caption_styles`,
+`list_captions_live`, `write_captions_live`, `pace_captions_live`,
 `detect_scene_cuts`,
 `grab_still`, `grab_all_stills(source?)`, `analyze_dolby_vision`
 
@@ -2759,7 +2778,10 @@ image content; equivalent to `timeline_frame(action="capture", params={"quality"
 
 **`timeline(action="thumbnail_contact_sheet")`** — A labeled PNG sheet written to
 the analysis root. With ffmpeg on PATH each sample is the exported viewer frame
-at its own position (`frame_exact: true`). Without ffmpeg it samples the clip
+at its own position (`frame_exact: true`). `start_seconds` / `end_seconds` look
+at one stretch: `max_samples` frames spread evenly across it, and the subtitle
+captions that overlap it come back in `captions` (seconds from the timeline
+start), so one call shows what is on screen and what is said. Without ffmpeg it samples the clip
 thumbnail API above, so it is effectively one image per clip (`frame_exact:
 false`); treat that one as a shot inventory, not as frame evidence.
 

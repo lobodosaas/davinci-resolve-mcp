@@ -58,6 +58,8 @@ from src.utils.subtitle_live import set_subtitle_preset as _set_live_subtitle_pr
 from src.utils.subtitle_live import list_captions_live as _list_live_captions
 from src.utils.subtitle_live import write_captions_live as _write_live_captions
 from src.utils.subtitle_live import pace_captions_live as _pace_live_captions
+from src.utils.subtitle_live import caption_live as _caption_live
+from src.utils import caption_styles as _caption_styles
 from src.utils.title_library import list_title_presets as _list_installed_title_presets
 from src.utils.title_controls import title_text_targets as _title_text_targets
 from src.utils.title_controls import title_text_keys as _title_text_keys
@@ -6935,7 +6937,39 @@ def _split_property_warnings(pieces: Dict[str, List[Any]], originals: Dict[str, 
     return warnings
 
 
-def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None) -> Dict[str, Any]:
+def _timeline_razor_at(proj, tl, frame: int, *, resolve=None) -> List[Dict[str, Any]]:
+    """Razor every video/audio clip that crosses `frame`, for a caller that has
+    already confirmed the edit. One step per cut tried: {timeline_item_id, frame,
+    success, error?}. A clip whose cut failed is not tried again; a clip with no
+    Media Pool media (title, generator) is left alone, since it cannot be re-appended.
+    """
+    steps: List[Dict[str, Any]] = []
+    failed = set()
+    while True:
+        crossing = None
+        for track_type in ("video", "audio"):
+            for track_index in range(1, _timeline_track_count(tl, track_type) + 1):
+                for item in (tl.GetItemListInTrack(track_type, track_index) or []):
+                    start, end = _frame_int(item.GetStart()), _frame_int(item.GetEnd())
+                    if start is None or end is None or not start < frame < end:
+                        continue
+                    if _safe_timeline_item_id(item) in failed or _timeline_item_media_pool_item(item) is None:
+                        continue
+                    crossing = crossing or item
+        if crossing is None:
+            return steps
+        item_id = _safe_timeline_item_id(crossing)
+        out = _timeline_split_item_impl(proj, tl, {"timeline_item_id": item_id, "frame": frame},
+                                        resolve=resolve, confirmed=True)
+        ok = isinstance(out, dict) and bool(out.get("success"))
+        step = {"timeline_item_id": item_id, "frame": frame, "success": ok}
+        if not ok:
+            failed.add(item_id)
+            step["error"] = out.get("error") if isinstance(out, dict) else str(out)
+        steps.append(step)
+
+
+def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None, confirmed: bool = False) -> Dict[str, Any]:
     """Razor: cut a timeline item (and its linked audio) in two at a record frame.
 
     Resolve's scripting API has no split/razor. This rebuilds each item spanning the
@@ -7047,17 +7081,18 @@ def _timeline_split_item_impl(proj, tl, p: Dict[str, Any], *, resolve=None) -> D
     refused = _playback_refusal(p, "split_item", tl=tl)
     if refused:
         return refused
-    if "confirm_token" not in p and "confirmToken" not in p and _confirm_token_required():
-        return _issue_confirm_token(
-            action="timeline.split_item", params=p,
-            preview={"operation": "timeline.split_item",
-                     "warning": "Deletes the item (and linked audio) and re-appends it as two pieces; "
-                                "grade, sizing, constant speed, Fusion comps and the linked audio "
-                                "level and pan are carried, speed ramps and keyframes are not.",
-                     **plan})
-    blocked = _consume_confirm_token(action="timeline.split_item", params=p)
-    if blocked:
-        return blocked
+    if not confirmed:  # confirmed: the caller's own edit was confirmed and includes this cut
+        if "confirm_token" not in p and "confirmToken" not in p and _confirm_token_required():
+            return _issue_confirm_token(
+                action="timeline.split_item", params=p,
+                preview={"operation": "timeline.split_item",
+                         "warning": "Deletes the item (and linked audio) and re-appends it as two pieces; "
+                                    "grade, sizing, constant speed, Fusion comps and the linked audio "
+                                    "level and pan are carried, speed ramps and keyframes are not.",
+                         **plan})
+        blocked = _consume_confirm_token(action="timeline.split_item", params=p)
+        if blocked:
+            return blocked
 
     mp = proj.GetMediaPool()
     if not mp:
@@ -9086,6 +9121,44 @@ def _contact_sheet_png_bytes(samples: List[Dict[str, Any]], columns: int = 4, pa
     return width, height, _rgb_to_png_bytes(width, height, bytes(canvas))
 
 
+def _contact_sheet_has_range(p: Dict[str, Any]) -> bool:
+    return any(p.get(key) is not None for key in ("start_seconds", "end_seconds"))
+
+
+def _contact_sheet_range_frames(tl, p: Dict[str, Any]):
+    """(first, last) frames from the timeline start for start_seconds..end_seconds, or an error."""
+    fps, fps_err = _timeline_fps(tl)
+    if fps_err:
+        return None, fps_err
+    length = int(tl.GetEndFrame()) - int(tl.GetStartFrame())
+    try:
+        start = float(p.get("start_seconds") or 0)
+        end = length / fps if p.get("end_seconds") is None else float(p["end_seconds"])
+    except (TypeError, ValueError):
+        return None, _err("start_seconds and end_seconds must be numbers")
+    first, last = max(round(start * fps), 0), min(round(end * fps), length) - 1
+    if last < first:
+        return None, _err(f"No timeline frame lies between {start} s and {end} s "
+                          f"(the timeline is {length / fps:.2f} s long)")
+    return (first, last), None
+
+
+def _contact_sheet_range_captions(tl, start_seconds: float, end_seconds: float) -> List[Dict[str, Any]]:
+    """The subtitle cues that overlap the range, in seconds from the timeline start."""
+    fps, fps_err = _timeline_fps(tl)
+    if fps_err:
+        return []
+    origin = int(tl.GetStartFrame())
+    found = []
+    for cue in _timeline_transcript(tl, with_timecodes=True)["cues"]:
+        if cue.get("start") is None or cue.get("end") is None:
+            continue
+        begins, ends = (cue["start"] - origin) / fps, (cue["end"] - origin) / fps
+        if ends > start_seconds and begins < end_seconds:
+            found.append({"text": cue["text"], "start_seconds": round(begins, 3), "end_seconds": round(ends, 3)})
+    return found
+
+
 def _timeline_contact_sheet_samples(tl, p: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Dict[str, Any]]]:
     max_samples = max(1, int(p.get("max_samples", p.get("maxSamples", 12))))
     frames = p.get("frames")
@@ -9097,6 +9170,15 @@ def _timeline_contact_sheet_samples(tl, p: Dict[str, Any]) -> Tuple[Optional[Lis
             frame_id = _frame_int(frame)
             if frame_id is not None:
                 samples.append({"frame": frame_id, "source": "frame"})
+    elif _contact_sheet_has_range(p):
+        span, span_err = _contact_sheet_range_frames(tl, p)
+        if span_err:
+            return None, span_err
+        first, last = span
+        count = min(max_samples, last - first + 1)
+        steps = max(count - 1, 1)
+        samples = [{"frame": first + round(index * (last - first) / steps), "source": "range"}
+                   for index in range(count)]
     else:
         markers = _timeline_marker_rows_from_snapshot(_timeline_conform_snapshot(tl, {"track_types": [], "include_markers": True}))
         for marker in markers[:max_samples]:
@@ -9298,6 +9380,12 @@ def _timeline_thumbnail_contact_sheet(proj, tl, p: Dict[str, Any]) -> Dict[str, 
     }
     if not exact:
         result["warnings"] = [_CONTACT_SHEET_CLIP_THUMBNAIL_WARNING]
+    if p.get("frames") is None and _contact_sheet_has_range(p):
+        fps, _ = _timeline_fps(tl)
+        (first, last), _ = _contact_sheet_range_frames(tl, p)
+        result["range"] = {"start_seconds": round(first / fps, 3), "end_seconds": round((last + 1) / fps, 3),
+                           "start_frame": first, "end_frame": last}
+        result["captions"] = _contact_sheet_range_captions(tl, first / fps, (last + 1) / fps)
     return result
 
 
@@ -18183,6 +18271,22 @@ def _playhead_frame_export(proj, tl, p: Dict[str, Any], teardown: Optional[List[
             time.sleep(0.05)
             waited += 0.05
         if not os.path.isfile(path):
+            try:
+                page = get_resolve().GetCurrentPage()
+            except Exception:
+                page = None
+            if page == "deliver":
+                # Studio 21.1.1.10 on Linux: the same frame exports on the Edit page
+                # and writes nothing on Deliver, where every render leaves Resolve.
+                return _err(
+                    f"ExportCurrentFrameAsStill returned {exported!r} and wrote no file: "
+                    "it does not export on the Deliver page",
+                    code="EXPORT_FRAME_PAGE", category="precondition", retryable=True,
+                    remediation="Open the Edit, Cut or Color page first: "
+                                "resolve_control(action='open_page', params={'page': 'edit'}). "
+                                "A render leaves Resolve on the Deliver page.",
+                    state={"timecode": at_tc, "page": page},
+                )
             return _err(
                 f"ExportCurrentFrameAsStill returned {exported!r} and wrote no file",
                 code="EXPORT_FRAME_FAILED", category="api_error",
@@ -28757,8 +28861,12 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         # example: action_help(name='<action_name>')
       apply_look_to_items(target_ids, cdl?|copy_from_item_id?, dry_run?) -> {success}
         # example: action_help(name='<action_name>')
-      thumbnail_contact_sheet(frames?|max_samples?, analysis_root?) -> {path, samples, frame_exact, warnings?}
+      thumbnail_contact_sheet(frames?|start_seconds?, end_seconds?|max_samples?, analysis_root?) -> {path, samples, frame_exact, range?, captions?, warnings?}
         frames are relative to the timeline start (frame 0 = first frame), like marker frameIds.
+        start_seconds/end_seconds look at ONE stretch: max_samples (default 12) frames spread
+        evenly from its first to its last frame, plus the subtitle captions that overlap it
+        (captions:[{text,start_seconds,end_seconds}], seconds from the timeline start).
+        Without frames or a range, the timeline markers are sampled.
         frame_exact=true (ffmpeg on PATH): each sample is the viewer's frame exported at
         that playhead position, the same route as timeline_frame capture, so grade, Fusion
         and titles show; the subtitle track is not included.
@@ -28799,14 +28907,26 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         from clip-level transcription (produced by transcribe_audio on a
         folder/clip, read via media_pool_item get_transcription), which does not
         drive timeline cuts.
-      propose_cuts(cues?, long_pause_frames?) -> {cuts, cut_count, basis_cue_count, pass, note}
+      propose_cuts(cues?, long_pause_frames?=48 | long_pause_seconds?, pad_frames? | pad_seconds?, language?="en", ripple?) -> {cuts, cut_count, basis_cue_count, long_pause_frames, pad_frames, pass, note}
         DRY-RUN. Mechanically detect candidate cuts (filler words, long pauses,
         repeated lines) from the subtitle transcript. Proposes only; applies nothing.
+        language picks the filler words: "en" or "pt" ("um" is an English filler and a
+        Portuguese word). long_pause_seconds sets the pause in seconds at the timeline's
+        rate. Read from the timeline (no cues passed), silence before the first line and
+        after the last one is proposed too. pad keeps that much of a pause on each
+        side that touches speech (a caption edge is where the word was heard, not where
+        its sound starts). ripple=true marks every cut ripple_delete (applying closes
+        the gap); the default lift leaves the gap open.
       apply_cuts(cuts, dry_run?, confirm_token?, allow_partial_item_delete?) -> {applied, total, skipped, results}
         skipped lists cuts that were not applicable, each with a reason.
-        Apply a CutList (from propose_cuts) as lift/ripple deletes. DRY-RUN by
-        default; applying is DESTRUCTIVE — confirm-token gated and a timeline
-        version is archived first. Cuts apply latest-first.
+        Apply a CutList (from propose_cuts): each span is removed, lift or ripple.
+        A clip that crosses a span edge is razored there first (split_item, grade and
+        sizing carried), so only the span goes; a clip that cannot be razored fails
+        that cut and nothing is deleted for it. Titles and generators have no media to
+        re-append and are not razored: allow_partial_item_delete (default true) still
+        decides whether one overlapping the span is deleted whole. Subtitles follow a
+        ripple. DRY-RUN by default; applying is DESTRUCTIVE — confirm-token gated and
+        a timeline version is archived first. Cuts apply latest-first.
       get_mark_in_out() -> {mark}
       set_mark_in_out(mark_in, mark_out, type?) -> {success}
       clear_mark_in_out(type?) -> {success}
@@ -29338,9 +29458,29 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         # Dry-run only: detect mechanical cuts (fillers, long pauses, repeats)
         # from the timeline's subtitle transcript. Proposes; never edits.
         cues = p.get("cues")
+        span = None
         if cues is None:
             cues = _timeline_transcript(tl, with_timecodes=True)["cues"]
-        return _build_cut_list(cues, long_pause_frames=int(p.get("long_pause_frames", 48)))
+            # Head and tail silence need the timeline's own ends.
+            ends = _frame_int(tl.GetStartFrame()), _frame_int(tl.GetEndFrame())
+            span = ends if None not in ends else None
+        pause, pad = int(p.get("long_pause_frames", 48)), int(p.get("pad_frames", 0))
+        if p.get("long_pause_seconds") is not None or p.get("pad_seconds") is not None:
+            fps, fps_err = _timeline_fps(tl)
+            if fps_err:
+                return fps_err
+            try:
+                if p.get("long_pause_seconds") is not None:
+                    pause = round(float(p["long_pause_seconds"]) * fps)
+                if p.get("pad_seconds") is not None:
+                    pad = round(float(p["pad_seconds"]) * fps)
+            except (TypeError, ValueError):
+                return _err("long_pause_seconds and pad_seconds must be numbers")
+        try:
+            return _build_cut_list(cues, long_pause_frames=pause, language=str(p.get("language", "en")),
+                                   span=span, ripple=_coerce_bool(p.get("ripple")), pad_frames=pad)
+        except ValueError as exc:
+            return _err(str(exc))
     elif action == "apply_cuts":
         # Apply a CutList (from propose_cuts) to the timeline. DRY-RUN by default;
         # applying is destructive (confirm-token gated, a version is archived
@@ -29374,9 +29514,10 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
                 action="timeline.apply_cuts", params=p,
                 preview={
                     "operation": "timeline.apply_cuts",
-                    "warning": "Applies lift/ripple deletes to the timeline; ripple closes "
-                               "gaps and cannot be selectively undone. A timeline version is "
-                               "archived first.",
+                    "warning": "Removes each span from the timeline: a clip that crosses a span "
+                               "edge is razored there first (split_item), then what lies inside "
+                               "the span is deleted. Ripple closes gaps and cannot be selectively "
+                               "undone. A timeline version is archived first.",
                     "would_apply": len(applicable),
                     "plan": plan,
                     "skipped": skipped,
@@ -29396,6 +29537,15 @@ def timeline(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         with _edit_page_for_timeline_edits(resolve_obj):
             for c in applicable:
                 sp = c["span"]
+                # Only the span goes: a clip crossing a span edge is cut there first,
+                # the later edge first so the earlier one keeps its frame.
+                razor = [*_timeline_razor_at(proj, tl, sp["end"], resolve=resolve_obj),
+                         *_timeline_razor_at(proj, tl, sp["start"], resolve=resolve_obj)]
+                if not all(step["success"] for step in razor):
+                    results.append({"action": c["action"], "span": sp, "result": {
+                        "error": "A clip crossing the span could not be razored, so nothing was "
+                                 "deleted for this cut", "razor": razor}})
+                    continue
                 res = _timeline_lift_range_impl(tl, {
                     "start_frame": sp["start"],
                     "end_frame": sp["end"],
@@ -29809,6 +29959,8 @@ def timeline_frame(action: str, params: Optional[Dict[str, Any]] = None) -> Any:
       quality      'frame' (default) exports exactly that frame with
                    Project.ExportCurrentFrameAsStill: frame-accurate, full
                    resolution, ~0.2 s, no page switch, no render settings.
+                   It writes nothing on the Deliver page, where a render leaves
+                   Resolve (EXPORT_FRAME_PAGE): open the Edit page first.
                    'preview' is the same export bounded to max_width 1280.
                    'render' renders the frame as a one-frame render job — only
                    when asked for by name. 'thumbnail' is instant and touches
@@ -29932,7 +30084,7 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         These are long ops: background=true returns a job_id immediately; poll
         resolve_control(action="job_status", params={"job_id": ...}).
       list_title_presets(templates_archive?) -> installed native titles/subtitle presets (inventory, not live acceptance).
-      set_subtitle_preset(track?, inputs?, preset?, preset_reference?, reference_track?, revision_name?, dry_run?, templates_archive?)
+      set_subtitle_preset(track?, style?, save_style?, inputs?, preset?, preset_reference?, reference_track?, revision_name?, dry_run?, templates_archive?)
         Apply an installed subtitle preset and common literal font/style, size,
         position and text RGBA controls with Resolve kept open. Word Highlight
         also supports mapped highlight/outline colours and thickness, its drop
@@ -29951,7 +30103,9 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         disambiguate duplicate names. Unknown/connected controls are refused.
         Gradient/image text colour changes require explicit inputs.textFillMode="solid";
         dormant RGB writes otherwise refuse rather than falsely claim visible edits.
-        Omit preset to adjust the current effect.
+        Omit preset to adjust the current effect. style="name" (list_caption_styles)
+        fills preset and inputs; explicit inputs win key by key. save_style="name"
+        keeps the preset and inputs this call applied, once Resolve retained them.
         preset_reference accepts an alternate native DRT. Readback/inventory are
         verified for track counts, item names/bounds, media IDs and preset controls.
         Markers, grades, other Fusion comps and audio content are not verified;
@@ -29984,7 +30138,27 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         unmatched_emphasis. Without emphasis the usual spoken-word highlight is kept.
         The highlight colour comes from set_subtitle_preset (highlightRed/Green/Blue);
         with emphasis it must differ from the text colour. Word Highlight only.
+        A caption too short to read, or a lone emphasised connective ("de"), joins the
+        caption it touches (the next one first) when max_words allows it; one that
+        cannot join comes back in short_captions.
         Run create_subtitles first. Same revision/verification as write_captions_live.
+      caption_live(style?, emphasis?, fixes?, settings?, position?, inputs?, preset?, save_style?, max_words?=2,
+                   min_seconds?=0.17, wait_seconds?=180, track?, revision_name?, dry_run?, background?)
+        -> revision result + pacing{...} + transcribed + style
+        THE one call for captions. No subtitle track yet: starts create_subtitles with
+        settings (pass {"language": "portuguese"} etc.) and waits until the captions
+        stop arriving. Then applies the named style and paces the captions with your
+        emphasis, both in ONE revision that Resolve re-exports for readback.
+        style: a name from list_caption_styles; inputs/position/preset override it.
+        Emphasis needs the transcript: call once without emphasis (or list_captions_live
+        after create_subtitles), read the text, then call again on the SAME original
+        timeline with emphasis. Bundled presets only (Word Highlight, Lollipop); for an
+        installed preset run set_subtitle_preset first. dry_run needs an existing track.
+        save_style="name" keeps the look this call applied, once Resolve retained it.
+      list_caption_styles() -> {styles:{name:{preset?, inputs, built_in}}, saved_in}
+        Built-in styles plus the ones kept with save_style (set_subtitle_preset or
+        caption_live) in ~/.config/davinci-resolve-mcp/caption-styles.json, for every
+        project. Both actions accept one as style="name".
       detect_scene_cuts(background?) -> {success | job_id}
       analyze_dolby_vision(clip_ids?, analysis_type?, background?) -> {success | job_id}
       grab_still() -> {success}
@@ -29995,6 +30169,11 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
         try:
             return _list_installed_title_presets(p.get("templates_archive"))
         except (OSError, ValueError) as exc:
+            return _err(str(exc))
+    if action == "list_caption_styles":
+        try:
+            return {"styles": _caption_styles.load(), "saved_in": str(_caption_styles.USER_STYLES)}
+        except ValueError as exc:
             return _err(str(exc))
     proj, tl, err = _get_tl()
     if err:
@@ -30016,6 +30195,11 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "pace_captions_live":
         return _pace_live_captions(get_resolve(), proj, tl,
                                    {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}, _resolve_safe_dir)
+    elif action == "caption_live":
+        checked = {**p, "dry_run": _coerce_bool(p.get("dry_run", p.get("dryRun")))}
+        return _run_maybe_background("timeline_ai.caption_live", p, lambda: _caption_live(
+            get_resolve(), proj, tl, checked, _resolve_safe_dir,
+            transcribe=lambda: _safe_create_subtitles(tl, {"settings": p.get("settings")})))
     elif action == "detect_scene_cuts":
         return _run_maybe_background(
             "timeline_ai.detect_scene_cuts", p, lambda: {"success": bool(tl.DetectSceneCuts())}
@@ -30040,7 +30224,7 @@ def timeline_ai(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[st
     elif action == "grab_all_stills":
         stills = tl.GrabAllStills(p.get("source", 1))
         return {"count": len(stills) if stills else 0}
-    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","pace_captions_live","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
+    return _unknown(action, ["list_title_presets","create_subtitles","set_subtitle_preset","list_captions_live","write_captions_live","pace_captions_live","caption_live","list_caption_styles","detect_scene_cuts","analyze_dolby_vision","grab_still","grab_all_stills"])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

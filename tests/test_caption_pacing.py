@@ -146,6 +146,64 @@ class EmphasisTest(unittest.TestCase):
             pace_captions([cap("um", 0, 10)], fps=30, emphasis="um")
 
 
+class WeakCaptionJoinsItsNeighbourTest(unittest.TestCase):
+    """A caption too short to read, or a lone emphasised connective, joins the
+    caption it touches: the one after it first, then the one before. max_words
+    still holds, and so does the rule that no plain word follows an emphasised one.
+    """
+
+    def texts(self, plan):
+        return [(c["text"], c["start"], c["end"]) for c in plan["captions"]]
+
+    def test_a_caption_that_would_flash_joins_the_touching_caption_after_it(self):
+        # "já" is 6 frames (0.1 s at 59.94). Its own caption has no room; the next one starts where it ends.
+        plan = pace_captions([spoken("a gente já", 100, 122, [100, 104, 116]),
+                              spoken("confirmou, dia", 122, 180, [122, 163])], fps=59.94)
+        self.assertEqual(self.texts(plan), [("a gente", 100, 116), ("já confirmou,", 116, 163), ("dia", 163, 180)])
+        self.assertEqual(plan["short_captions"], [])
+        self.assertEqual([(w["text"], w["start"], w["end"]) for w in plan["captions"][1]["words"]],
+                         [("já", 116, 122), ("confirmou,", 122, 163)])
+        self.assertEqual(plan["delete"], ["100", "122"])
+
+    def test_it_stays_alone_and_reported_when_the_next_caption_does_not_touch(self):
+        plan = pace_captions([spoken("a gente já", 100, 122, [100, 104, 116]),
+                              spoken("confirmou, dia", 130, 188, [130, 171])], fps=59.94)
+        self.assertEqual(self.texts(plan)[:2], [("a gente", 100, 116), ("já", 116, 122)])
+        self.assertEqual(plan["short_captions"], [{"text": "já", "start": 116, "frames": 6}])
+
+    def test_it_stays_alone_when_both_neighbours_are_full(self):
+        plan = pace_captions([spoken("a gente já", 100, 122, [100, 104, 116]),
+                              spoken("o destino", 122, 150, [122, 125])], fps=59.94)
+        self.assertEqual(self.texts(plan), [("a gente", 100, 116), ("já", 116, 122), ("o destino", 122, 150)])
+        self.assertEqual(plan["short_captions"], [{"text": "já", "start": 116, "frames": 6}])
+
+    def test_it_joins_the_caption_before_when_none_after_can_take_it(self):
+        plan = pace_captions([cap("Salve", 100, 141), cap("e", 141, 146)], fps=59.94)
+        self.assertEqual(self.texts(plan), [("Salve e", 100, 146)])
+        self.assertEqual(plan["short_captions"], [])
+
+    def test_a_join_never_puts_a_plain_word_after_an_emphasised_one(self):
+        # "já" (emphasised, 6 frames) cannot take "vamos" after it, so it joins "muito" before it.
+        plan = pace_captions([cap("muito", 100, 130), cap("já", 130, 136), cap("vamos", 136, 170)],
+                             fps=59.94, emphasis=["já"])
+        self.assertEqual(self.texts(plan), [("muito já", 100, 136), ("vamos", 136, 170)])
+        self.assertEqual([(w["text"], w["start"], w["end"]) for w in plan["captions"][0]["words"]],
+                         [("muito", 99.5, 100), ("já", 100, 136)])
+
+    def test_an_emphasised_connective_never_stands_alone(self):
+        # "de" lasts 13 frames, long enough to read, but a highlighted "de" on its own reads as a mistake.
+        plan = pace_captions([spoken("dia 30", 284, 307, [284, 300]), spoken("de maio.", 307, 369, [307, 320])],
+                             fps=59.94, emphasis=["30 de maio"])
+        self.assertEqual(self.texts(plan), [("dia 30", 284, 307), ("de maio.", 307, 369)])
+        self.assertEqual([(w["text"], w["start"], w["end"]) for w in plan["captions"][1]["words"]],
+                         [("de maio.", 307, 369)])
+
+    def test_a_plain_connective_and_an_emphasised_number_may_stand_alone(self):
+        plan = pace_captions([spoken("e agora", 100, 160, [100, 130]), spoken("30 dias", 160, 220, [160, 190])],
+                             fps=59.94, emphasis=["30"])
+        self.assertEqual([c["text"] for c in plan["captions"]], ["e", "agora", "30", "dias"])
+
+
 class PaceCaptionsLiveTest(unittest.TestCase):
     READ = {"success": True, "timeline": "Reel", "track": 1, "fps": 30,
             "captions": [cap("Floripa 2027", 100, 140), cap("a b c", 150, 152)]}

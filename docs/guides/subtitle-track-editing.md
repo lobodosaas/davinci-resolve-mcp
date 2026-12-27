@@ -91,10 +91,65 @@ on Studio 21.1.0.17/Windows without quitting Resolve. Changing sequence IDs in
 only the sequence XML loses subtitle tracks; cross-entry references must remain
 intact. Resolve remaps timeline IDs itself on import.
 
+### Captions in one call
+
+`caption_live` does the whole job: transcription when the timeline has no
+subtitle track, the look, the one-or-two-word pacing and the emphasis.
+
+```json
+{
+  "action":"caption_live",
+  "params":{"style":"bold-yellow",
+            "settings":{"language":"portuguese", "line_break":"single", "chars_per_line":18, "gap":0},
+            "fixes":{"Jundi":"Jund", "Uyuk":"Run"},
+            "emphasis":["confirmou", "30 de maio", "Floripa 2027", "Jund Run Club"],
+            "revision_name":"reel-captions"}
+}
+```
+
+- No subtitle track: it starts `create_subtitles` with `settings`, then waits
+  until the caption count stops changing (`wait_seconds`, default 180).
+- The style edit and the caption edit are chained on one export, so Resolve
+  imports ONE revision. Its re-export must keep the caption text, bounds, word
+  frames and the preset controls, or the original stays selected.
+- `style` is a name from `list_caption_styles`. `inputs`, `position` and
+  `preset` override it key by key. Without a style, inputs or preset, only the
+  pacing runs. Bundled presets only (Word Highlight, Lollipop); apply an
+  installed preset with `set_subtitle_preset` first.
+- `fixes`, `emphasis`, `max_words` and `min_seconds` work as in
+  `pace_captions_live` below; `pacing` in the result is the same report.
+- Emphasis needs the transcript. Either the words are known beforehand, or call
+  once without `emphasis`, read the captions, then call again on the same
+  original timeline with `emphasis` (the track exists, so nothing is
+  transcribed twice).
+- `dry_run:true` needs an existing track: a preview never starts a
+  transcription.
+
+Measured on Studio 21.1.1.10 on Linux, a 10.6 s 59.94 fps clip with no
+captions: one call, 15.8 s, 8 auto captions became 17. The burn-in render had
+the text colour on every plain word and the highlight colour on every
+emphasised word, on the first, middle and last frame of all 17 captions.
+
+### Named styles
+
+A style is a preset plus its inputs under one name. `list_caption_styles`
+returns the built-in ones and the ones saved on this machine.
+
+- `bold-yellow` (built in): Word Highlight, Open Sans Bold, size 0.13, white
+  text, yellow highlight, thin black outline and shadow, centre at 54% from the
+  bottom, set against 1080x1920 short-form references.
+- `set_subtitle_preset` and `caption_live` take `style:"name"`.
+- `save_style:"name"` on either call keeps the preset and inputs that call
+  applied, once Resolve retained them, in
+  `~/.config/davinci-resolve-mcp/caption-styles.json`. Names are lowercase
+  letters, digits, `-` and `_`; a built-in name is not replaced. Saving the same
+  name again replaces the saved style.
+
 ### One or two words at a time
 
 Short-form captions show one or two words per caption. Resolve's auto captions
-come in longer lines, so run `pace_captions_live` after `create_subtitles`:
+come in longer lines, so run `pace_captions_live` after `create_subtitles`
+(`caption_live` above does both):
 
 ```json
 {
@@ -110,6 +165,12 @@ It reads the track, splits every caption and writes the result through
 
 - Each word becomes its own caption. A caption that would last under
   `min_seconds` joins a neighbour instead, up to `max_words` words.
+- A weak caption joins the caption it touches, the one after it first, even
+  across the original caption boundary: one still under `min_seconds`, or a
+  lone emphasised connective of one or two letters ("de" on its own in the
+  highlight colour reads as a mistake). `max_words` still holds, and so does
+  the rule that no plain word follows an emphasised one. One that cannot join
+  stays and is reported in `short_captions`.
 - The original caption's start and end are kept; the pieces fill that span.
 - A caption is split where Resolve heard each word start. When its word times
   cannot be used (missing, not advancing, or a fix changed the word count), its
