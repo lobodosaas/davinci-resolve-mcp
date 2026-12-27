@@ -4,6 +4,7 @@ from src.granular.common import *  # noqa: F401,F403
 from src.utils import render_audio_codec
 from src.utils.bool_params import recognised_bool
 from src.utils.page_lock import restoring_page
+from src.utils.project_cleanup import UNSAVED_DEFAULT_PROJECT
 
 resolve = ResolveProxy()
 
@@ -189,6 +190,13 @@ def save_project() -> str:
         return "Error: No project currently open"
     
     project_name = current_project.GetName()
+    if project_name == UNSAVED_DEFAULT_PROJECT:
+        # Every method below asks Resolve to save a project that has no name:
+        # with the GUI open it opens a Save-As dialog and waits; headless it
+        # never returns (api_truth).
+        return (f"Error: cannot save the never-saved default project "
+                f"('{UNSAVED_DEFAULT_PROJECT}'). Name it in Resolve (File > Save Project) "
+                "or open a named project, then save.")
     success = False
     error_message = None
     

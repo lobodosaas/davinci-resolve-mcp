@@ -22652,7 +22652,22 @@ def project_manager(action: str, params: Optional[Dict[str, Any]] = None) -> Dic
         proj = pm.LoadProject(p["name"])
         return _ok() if proj else _err(f"Failed to load '{p['name']}'")
     elif action == "save":
-        return {"success": bool(pm.SaveProject())}
+        # SaveProject cannot succeed on the never-saved default project: with the
+        # GUI open Resolve answers with a Save-As dialog that waits for the person
+        # at the screen, and headless it never returns (api_truth). Refuse first.
+        from src.utils.project_cleanup import UNSAVED_DEFAULT_PROJECT, save_project_if_safe
+        outcome = save_project_if_safe(pm)
+        if outcome["project"] == UNSAVED_DEFAULT_PROJECT:
+            return _err(
+                f"Cannot save the never-saved default project ('{UNSAVED_DEFAULT_PROJECT}'): "
+                "it has no name, and Resolve would open a Save-As dialog and wait for it.",
+                category="invalid_input",
+                remediation=(
+                    "Name the project in Resolve (File > Save Project), or open a named one "
+                    "with project_manager(action='load', params={'name': ...}), then save."
+                ),
+            )
+        return {"success": outcome["saved"]}
     elif action == "close":
         proj = pm.GetCurrentProject()
         if not proj:
