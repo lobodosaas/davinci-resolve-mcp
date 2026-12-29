@@ -30899,8 +30899,9 @@ _ANIMATE_TRANSFORM_INPUTS = {"size": "Size", "angle": "Angle", "center": "Center
 def _timeline_item_animate_transform(item, p: Dict[str, Any]) -> Dict[str, Any]:
     """Keyframed Size / Center / Angle through a Fusion Transform on the item.
 
-    Measured on Studio 21.1.1: the item's comp renders 0..duration-1 (item
-    relative; any COMPN_RenderStart offset is added); a Transform inserted
+    Measured on Studio 21.1.1: the item's comp renders 0..duration-1 when the clip
+    and the timeline share a frame rate, and more or fewer frames when they do
+    not; item frames are mapped onto COMPN_RenderStart..End. A Transform inserted
     between MediaOut1 and its upstream animates once its input holds a
     BezierSpline (Size, Angle) or Path (Center) and SetInput(name, value, frame)
     is called per key (it returns None but sets); GetInput(name, frame) reads
@@ -30975,16 +30976,29 @@ def _timeline_item_animate_transform(item, p: Dict[str, Any]) -> Dict[str, Any]:
         return _err("comp.AddTool('Transform') returned nothing", code="FUSION_ADD_TOOL_FAILED",
                     category="api_error")
     wired = bool(transform.ConnectInput("Input", upstream_tool)) and bool(media_out.ConnectInput("Input", transform))
+    # A comp runs at its clip's own frame rate, so its render range can hold more
+    # or fewer frames than the item does on the timeline (59.94 fps on 30: 0..507
+    # for 255 frames). Keys are given in item frames and stretched onto that range.
+    offset, scale = 0, 1.0
     try:
-        offset = int(round(float((comp.GetAttrs() or {}).get("COMPN_RenderStart") or 0)))
+        attrs = comp.GetAttrs() or {}
+        start = float(attrs.get("COMPN_RenderStart") or 0)
+        offset = int(round(start))
+        span = float(attrs["COMPN_RenderEnd"]) - start
+        if duration and duration > 1 and span > 0:
+            scale = span / (duration - 1)
     except Exception:
-        offset = 0
+        pass
+
+    def _comp_frame(frame: int) -> int:
+        return offset + int(round(frame * scale))
+
     for name in properties:
         setattr(transform, name, comp.Path() if name == "Center" else comp.BezierSpline())
     for row in rows:
         for name in properties:
             if name in row:
-                transform.SetInput(name, row[name], row["frame"] + offset)
+                transform.SetInput(name, row[name], _comp_frame(row["frame"]))
 
     def _close(got, want):
         if isinstance(want, dict):
@@ -30993,13 +31007,15 @@ def _timeline_item_animate_transform(item, p: Dict[str, Any]) -> Dict[str, Any]:
 
     readback, verified = [], wired
     for row in rows:
-        got = {name: _ser(transform.GetInput(name, row["frame"] + offset)) for name in properties if name in row}
-        ok = all(_close(transform.GetInput(name, row["frame"] + offset), row[name]) for name in got)
+        at = _comp_frame(row["frame"])
+        got = {name: _ser(transform.GetInput(name, at)) for name in properties if name in row}
+        ok = all(_close(transform.GetInput(name, at), row[name]) for name in got)
         verified = verified and ok
-        readback.append({"frame": row["frame"], "values": got, "match": ok})
+        readback.append({"frame": row["frame"], "comp_frame": at, "values": got, "match": ok})
     return {"success": verified, "verified": verified, "comp_added": comp_added,
             "tool": getattr(transform, "Name", "Transform"), "upstream": getattr(upstream_tool, "Name", None),
-            "comp_frame_offset": offset, "readback": readback, "plan": plan}
+            "comp_frame_offset": offset, "comp_frame_scale": round(scale, 4),
+            "readback": readback, "plan": plan}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
