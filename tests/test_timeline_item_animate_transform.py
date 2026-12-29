@@ -141,6 +141,26 @@ class AnimateTransformTest(unittest.TestCase):
         self.assertTrue(out["verified"], out)
         self.assertEqual(item.comps[0].tools["Transform1"].keys["Size"], {100: 1.0, 147: 2.0})
 
+    def test_frames_are_scaled_when_the_comp_runs_at_the_source_rate(self):
+        # Measured on Studio 21.1.1.10: a 59.94 fps clip lasting 255 frames on a
+        # 30 fps timeline has a comp that renders 0..507, so unscaled keys play
+        # twice as early as asked.
+        item = _Item(comps=1)
+        item.GetDuration = lambda: 255
+        item.comps[0].attrs.update({"COMPN_RenderStart": 0.0, "COMPN_RenderEnd": 507.0})
+        out = s._timeline_item_animate_transform(item, {"keyframes": [
+            {"frame": 0, "size": 1}, {"frame": 21, "size": 1}, {"frame": 33, "size": 1.12}, {"frame": 254, "size": 1.15}]})
+        self.assertTrue(out["verified"], out)
+        self.assertEqual(item.comps[0].tools["Transform1"].keys["Size"], {0: 1.0, 42: 1.0, 66: 1.12, 507: 1.15})
+        self.assertEqual([row["frame"] for row in out["readback"]], [0, 21, 33, 254])
+        self.assertEqual([row["comp_frame"] for row in out["readback"]], [0, 42, 66, 507])
+
+    def test_scaling_keeps_the_comp_render_start(self):
+        item = _Item(comps=1)
+        item.comps[0].attrs.update({"COMPN_RenderStart": 100.0, "COMPN_RenderEnd": 194.0})
+        s._timeline_item_animate_transform(item, {"keyframes": [{"frame": 0, "size": 1}, {"frame": 47, "size": 2}]})
+        self.assertEqual(item.comps[0].tools["Transform1"].keys["Size"], {100: 1.0, 194: 2.0})
+
     def test_invalid_keyframes_are_refused_before_any_write(self):
         for bad in ([], [{"frame": 0}], [{"frame": 48, "size": 1}], [{"frame": -1, "size": 1}],
                     [{"frame": 0, "center": [1]}], [{"frame": 0, "size": "big"}], [{"frame": 0, "size": 0}]):
